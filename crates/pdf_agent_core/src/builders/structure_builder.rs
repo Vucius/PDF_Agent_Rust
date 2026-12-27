@@ -73,6 +73,7 @@ impl StructureBuilder {
         }
 
         let mut next_block_seq = 0usize;
+        let mut next_image_seq = 0usize;
 
         for (mut block, mut block_lines) in layout_blocks.drain(..).zip(assigned_lines) {
             if !block_lines.is_empty() {
@@ -128,6 +129,10 @@ impl StructureBuilder {
             } else if block.block_type == BlockType::Image {
                 block.id = format!("p{}_b{}", page_idx, next_block_seq);
                 next_block_seq += 1;
+                next_image_seq += 1;
+                if block.text.trim().is_empty() {
+                    block.text = format!("assets/p{}_img{}.png", page_idx + 1, next_image_seq);
+                }
                 blocks.push(block);
             }
         }

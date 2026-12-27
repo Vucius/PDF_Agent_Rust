@@ -1,6 +1,7 @@
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::native_text::NativeTextExtractor;
 use crate::page_cache::PageCache;
+use crate::pdfium_backend::get_pdfium;
 use lopdf::{Document as LopdfDoc, Object, ObjectId};
 use pdf_agent_core::providers::traits::{DocumentProvider, PageImage};
 use pdf_agent_core::schema::line::Line;
@@ -8,19 +9,67 @@ use std::path::Path;
 use std::sync::Mutex;
 
 pub struct PdfProvider {
-    doc: LopdfDoc,
+    doc: Option<LopdfDoc>,
     file_path: std::path::PathBuf,
+    password: Option<String>,
+    pdfium_page_sizes: Vec<(f64, f64)>,
     render_cache: Mutex<PageCache>,
 }
 
 impl PdfProvider {
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let doc = LopdfDoc::load(path.as_ref())?;
+        Self::open_with_password(path, None)
+    }
+
+    /// Opens a PDF with an optional decryption password. Uses PDFium C++ natively when available
+    /// (supporting RC4/AES-128/AES-256 encrypted PDFs), and keeps `lopdf` as a fallback when
+    /// PDFium is unavailable on the host.
+    pub fn open_with_password<P: AsRef<Path>>(path: P, password: Option<&str>) -> Result<Self> {
+        let file_path = path.as_ref().to_path_buf();
+        let cleaned_pw = password
+            .map(str::to_string)
+            .filter(|s| !s.is_empty());
+
+        let mut pdfium_page_sizes = Vec::new();
+        let mut pdfium_error: Option<String> = None;
+
+        if let Ok(pdfium) = get_pdfium() {
+            if let Some(path_str) = file_path.to_str() {
+                match pdfium.load_pdf_from_file(path_str, cleaned_pw.as_deref()) {
+                    Ok(pdoc) => {
+                        let pages = pdoc.pages();
+                        for idx in 0..pages.len() {
+                            if let Ok(p) = pages.get(idx) {
+                                pdfium_page_sizes
+                                    .push((p.width().value as f64, p.height().value as f64));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let msg = format!("{:?}", e);
+                        if msg.to_ascii_lowercase().contains("password") {
+                            return Err(Error::Processing(
+                                "PDF is password-protected or password is incorrect.".to_string(),
+                            ));
+                        }
+                        pdfium_error = Some(msg);
+                    }
+                }
+            }
+        }
+
+        let lopdf_doc = LopdfDoc::load(&file_path).ok();
+        if pdfium_page_sizes.is_empty() && lopdf_doc.is_none() {
+            return Err(Error::Processing(pdfium_error.unwrap_or_else(|| {
+                format!("Failed to open PDF file: {}", file_path.display())
+            })));
+        }
+
         Ok(Self {
-            doc,
-            file_path: path.as_ref().to_path_buf(),
-            // Small LRU cache (4 entries) avoids re-rasterizing the same 192-DPI page
-            // when cropping multiple embedded scanned tables/equations on one page.
+            doc: lopdf_doc,
+            file_path,
+            password: cleaned_pw,
+            pdfium_page_sizes,
             render_cache: Mutex::new(PageCache::new(4)),
         })
     }
@@ -97,16 +146,31 @@ impl PdfProvider {
 
 impl DocumentProvider for PdfProvider {
     fn page_count(&self) -> pdf_agent_core::Result<usize> {
-        Ok(self.doc.get_pages().len())
+        if !self.pdfium_page_sizes.is_empty() {
+            return Ok(self.pdfium_page_sizes.len());
+        }
+        if let Some(ref doc) = self.doc {
+            return Ok(doc.get_pages().len());
+        }
+        Ok(0)
     }
 
     fn page_size(&self, page_index: usize) -> pdf_agent_core::Result<(f64, f64)> {
+        if let Some(&dims) = self.pdfium_page_sizes.get(page_index) {
+            return Ok(dims);
+        }
+        let Some(ref doc) = self.doc else {
+            return Err(pdf_agent_core::error::Error::Pdf(format!(
+                "Page {} not found",
+                page_index + 1
+            )));
+        };
         let page_num = (page_index + 1) as u32;
-        let page_id = self.doc.page_iter().nth(page_index).ok_or_else(|| {
+        let page_id = doc.page_iter().nth(page_index).ok_or_else(|| {
             pdf_agent_core::error::Error::Pdf(format!("Page {} not found", page_num))
         })?;
 
-        Ok(Self::resolve_page_dimensions(&self.doc, page_id))
+        Ok(Self::resolve_page_dimensions(doc, page_id))
     }
 
     fn render_page(&self, page_index: usize, dpi: u32) -> pdf_agent_core::Result<PageImage> {
@@ -117,8 +181,13 @@ impl DocumentProvider for PdfProvider {
             }
         }
 
-        let rendered = crate::page_render::render_pdf_page(&self.file_path, page_index, dpi)
-            .map_err(|e| pdf_agent_core::error::Error::Pdf(e.to_string()))?;
+        let rendered = crate::page_render::render_pdf_page_with_password(
+            &self.file_path,
+            page_index,
+            dpi,
+            self.password.as_deref(),
+        )
+        .map_err(|e| pdf_agent_core::error::Error::Pdf(e.to_string()))?;
 
         {
             let mut cache = self.render_cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -129,17 +198,22 @@ impl DocumentProvider for PdfProvider {
     }
 
     fn extract_native_text(&self, page_index: usize) -> pdf_agent_core::Result<Vec<Line>> {
-        // Prefer PDFium's C++ text engine (full CJK CIDFont, ToUnicode CMap, CTM font scaling).
-        // Fall back cleanly to lopdf content-stream parsing when PDFium library is absent.
-        if let Ok(pdfium_lines) =
-            NativeTextExtractor::extract_page_text_pdfium(&self.file_path, page_index)
-        {
+        // Prefer PDFium's C++ text engine (full CJK CIDFont, ToUnicode CMap, CTM font scaling,
+        // and encrypted PDF decryption). Fall back to lopdf when PDFium is absent.
+        if let Ok(pdfium_lines) = NativeTextExtractor::extract_page_text_pdfium_with_password(
+            &self.file_path,
+            page_index,
+            self.password.as_deref(),
+        ) {
             return Ok(pdfium_lines);
         }
 
+        let Some(ref doc) = self.doc else {
+            return Ok(vec![]);
+        };
         let page_num = (page_index + 1) as u32;
         let (_, height) = self.page_size(page_index)?;
-        let lines = NativeTextExtractor::extract_page_text(&self.doc, page_num, height)
+        let lines = NativeTextExtractor::extract_page_text(doc, page_num, height)
             .map_err(|e| pdf_agent_core::error::Error::Pdf(e.to_string()))?;
         Ok(lines)
     }

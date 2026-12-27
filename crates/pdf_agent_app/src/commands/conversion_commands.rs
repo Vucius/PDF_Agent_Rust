@@ -10,12 +10,13 @@ use pdf_agent_core::pipeline::job_event::JobEvent;
 pub fn start_conversion_cmd(
     job_id: String,
     file_path: PathBuf,
+    pdf_password: Option<String>,
     config: PipelineConfig,
     api_key: String,
     job_manager: Arc<JobManager>,
     event_receiver: Arc<tokio::sync::Mutex<Option<UnboundedReceiver<JobEvent>>>>,
 ) -> Command<Message> {
-    match pdf_agent_pdf::PdfProvider::open(&file_path) {
+    match pdf_agent_pdf::PdfProvider::open_with_password(&file_path, pdf_password.as_deref()) {
         Ok(provider) => {
             let provider_arc = Arc::new(provider);
             let mut registry = pdf_agent_core::context::ServiceRegistry::new();

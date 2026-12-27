@@ -1,6 +1,7 @@
 use crate::app::App;
 use crate::commands::settings_commands::{
-    load_recent_jobs_count, persist_conversion_job, save_settings_cmd, RuntimeReadiness,
+    load_history_document, load_recent_history, persist_conversion_job, save_settings_cmd,
+    save_window_size, RuntimeReadiness,
 };
 use crate::message::{Message, Route};
 use crate::state::preview_state::{markdown_scroll_id, pdf_scroll_id};
@@ -24,7 +25,8 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
             app.route = route;
             if route == Route::Settings {
                 app.runtime_readiness = RuntimeReadiness::probe(&app.config);
-                app.preview.recent_jobs_count = load_recent_jobs_count();
+                app.recent_history = load_recent_history(15);
+                app.preview.recent_jobs_count = app.recent_history.len();
             }
             Command::none()
         }
@@ -32,9 +34,87 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
         // ─── PDF 文件操作 ───
         Message::OpenFileClicked => crate::commands::file_commands::pick_file_cmd(),
 
+        Message::BatchConvertClicked => {
+            if app.preview.is_batch_running {
+                return Command::none();
+            }
+            app.preview.is_batch_running = true;
+            app.preview.batch_status = Some("Selecting PDFs for batch conversion...".to_string());
+            crate::commands::file_commands::pick_batch_files_cmd(
+                app.config.clone(),
+                app.api_key.clone(),
+            )
+        }
+
+        Message::BatchCompleted(result) => {
+            app.preview.is_batch_running = false;
+            match result {
+                Ok(summary) => {
+                    app.preview.batch_status = Some(summary);
+                    app.recent_history = load_recent_history(15);
+                    app.preview.recent_jobs_count = app.recent_history.len();
+                }
+                Err(err) => {
+                    app.preview.batch_status = Some(err);
+                }
+            }
+            Command::none()
+        }
+
+        Message::OpenHistoryJobClicked(job_id) => {
+            match load_history_document(&job_id) {
+                Ok((path, markdown, document)) => {
+                    let page_count = document.pages.len().max(1);
+                    app.route = Route::Main;
+                    app.current_file_path = Some(path.clone());
+                    app.current_page_index = 0;
+                    app.total_pages = page_count;
+                    app.main_state = MainState::Converted {
+                        file_path: path.clone(),
+                        markdown: markdown.clone(),
+                        document: document.clone(),
+                    };
+                    app.history = vec![(document, markdown)];
+                    app.history_index = 0;
+                    app.selected_block_id = None;
+                    app.preview.is_direct_editing = false;
+                    app.diff_mode = false;
+                    app.patch_preview = None;
+                    app.rendered_page_image = None;
+                    app.cached_pdf_handle = None;
+                    app.image_error = None;
+                    if path.exists() {
+                        app.is_loading_image = true;
+                        return crate::commands::file_commands::render_page_cmd(
+                            path,
+                            0,
+                            app.config.models.dpi_preview.max(120),
+                        );
+                    }
+                    app.is_loading_image = false;
+                    app.image_error = Some(format!(
+                        "Loaded saved Markdown from history (original PDF not found at {}).",
+                        path.display()
+                    ));
+                }
+                Err(err) => {
+                    app.image_error = Some(err);
+                }
+            }
+            Command::none()
+        }
+
         Message::FileDropped(path) => crate::commands::file_commands::load_pdf_cmd(path),
 
         Message::PdfLoaded { path, page_count } => {
+            app.push_log(format!(
+                "Loaded PDF: {} ({} pages)",
+                path.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                page_count
+            ));
+            app.locked_pdf_path = None;
             app.current_file_path = Some(path.clone());
             app.main_state = MainState::PdfLoaded {
                 file_path: path.clone(),
@@ -46,7 +126,32 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
             app.cached_pdf_handle = None;
             app.is_loading_image = true;
             app.image_error = None;
-            crate::commands::file_commands::render_page_cmd(path, 0, 150)
+            let pw = (!app.pdf_password.is_empty()).then(|| app.pdf_password.clone());
+            crate::commands::file_commands::render_page_with_password_cmd(path, 0, 150, pw)
+        }
+
+        Message::PdfPasswordRequired(path) => {
+            app.push_log(format!("Password required for {}", path.display()));
+            app.locked_pdf_path = Some(path.clone());
+            app.main_state = MainState::Failed {
+                file_path: Some(path),
+                error: "This PDF is password-protected. Enter password below to unlock."
+                    .to_string(),
+            };
+            Command::none()
+        }
+
+        Message::PdfPasswordChanged(pw) => {
+            app.pdf_password = pw;
+            Command::none()
+        }
+
+        Message::UnlockPdfClicked => {
+            if let Some(path) = app.locked_pdf_path.clone() {
+                let pw = (!app.pdf_password.is_empty()).then(|| app.pdf_password.clone());
+                return crate::commands::file_commands::load_pdf_with_password_cmd(path, pw);
+            }
+            Command::none()
         }
 
         Message::PdfLoadFailed(err) => {
@@ -67,10 +172,12 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                     app.preview.pdf_scroll_offset = 0.0;
                     app.preview.markdown_scroll_offset = 0.0;
 
-                    let render_cmd = crate::commands::file_commands::render_page_cmd(
+                    let pw = (!app.pdf_password.is_empty()).then(|| app.pdf_password.clone());
+                    let render_cmd = crate::commands::file_commands::render_page_with_password_cmd(
                         path.clone(),
                         page_index,
                         app.config.models.dpi_preview.max(120),
+                        pw,
                     );
                     let snap_pdf =
                         scrollable::snap_to(pdf_scroll_id(), RelativeOffset { x: 0.0, y: 0.0 });
@@ -132,6 +239,31 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
             Command::none()
         }
 
+        Message::ToggleLogsClicked => {
+            app.preview.show_logs = !app.preview.show_logs;
+            Command::none()
+        }
+
+        Message::ZoomInClicked => {
+            app.preview.zoom_level = (app.preview.zoom_level + 0.25).clamp(0.5, 2.5);
+            Command::none()
+        }
+
+        Message::ZoomOutClicked => {
+            app.preview.zoom_level = (app.preview.zoom_level - 0.25).clamp(0.5, 2.5);
+            Command::none()
+        }
+
+        Message::ZoomResetClicked => {
+            app.preview.zoom_level = 1.0;
+            Command::none()
+        }
+
+        Message::WindowResized(w, h) => {
+            save_window_size(w, h);
+            Command::none()
+        }
+
         Message::JumpNextReviewBlock => {
             if let MainState::Converted { document, .. } = &app.main_state {
                 if let Some((next_id, target_page, ratio_y)) =
@@ -158,9 +290,11 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                 );
                 app.current_job_id = Some(job_id.clone());
 
+                let pw = (!app.pdf_password.is_empty()).then(|| app.pdf_password.clone());
                 return crate::commands::conversion_commands::start_conversion_cmd(
                     job_id,
                     file_path.clone(),
+                    pw,
                     app.config.clone(),
                     app.api_key.clone(),
                     app.job_manager.clone(),
@@ -201,15 +335,21 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
             markdown,
             document,
         } => {
-            if let Some(ref path) = app.current_file_path {
+            if let Some(path) = app.current_file_path.clone() {
+                app.push_log(format!(
+                    "Conversion finished ({}): {} pages",
+                    job_id,
+                    document.pages.len()
+                ));
                 persist_conversion_job(
                     &job_id,
-                    path,
+                    &path,
                     document.pages.len(),
                     Some(&markdown),
                     None,
                 );
-                app.preview.recent_jobs_count = load_recent_jobs_count();
+                app.recent_history = load_recent_history(15);
+                app.preview.recent_jobs_count = app.recent_history.len();
                 app.main_state = MainState::Converted {
                     file_path: path.clone(),
                     markdown: markdown.clone(),
@@ -229,7 +369,8 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
         Message::JobFailed { job_id, error } => {
             if let Some(ref path) = app.current_file_path {
                 persist_conversion_job(&job_id, path, app.total_pages, None, Some(&error));
-                app.preview.recent_jobs_count = load_recent_jobs_count();
+                app.recent_history = load_recent_history(15);
+                app.preview.recent_jobs_count = app.recent_history.len();
             }
             app.main_state = MainState::Failed {
                 file_path: app.current_file_path.clone(),
@@ -590,10 +731,48 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
             Command::none()
         }
 
+        Message::DownloadModelsClicked => {
+            if app.preview.is_downloading_models {
+                return Command::none();
+            }
+            let target_dir = app
+                .config
+                .models
+                .models_dir
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(std::path::PathBuf::from)
+                .or_else(pdf_agent_core::config::ModelConfig::platform_app_models_dir)
+                .unwrap_or_else(|| app.config.models.resolve_models_dir());
+
+            app.preview.is_downloading_models = true;
+            app.preview.model_download_status = Some(format!(
+                "Downloading & verifying lightweight Apache 2.0 ONNX models (~25 MB) into {}...",
+                target_dir.display()
+            ));
+            crate::commands::model_download::download_lightweight_models_cmd(target_dir)
+        }
+
+        Message::DownloadModelsResult(result) => {
+            app.preview.is_downloading_models = false;
+            match result {
+                Ok(msg) => {
+                    app.runtime_readiness = RuntimeReadiness::probe(&app.config);
+                    app.preview.model_download_status = Some(msg);
+                }
+                Err(err) => {
+                    app.preview.model_download_status = Some(format!("Model download failed: {}", err));
+                }
+            }
+            Command::none()
+        }
+
         // ─── 文件导出 ───
         Message::ExportMarkdownClicked => {
             if let MainState::Converted {
-                markdown, file_path, ..
+                markdown,
+                document,
+                file_path,
             } = &app.main_state
             {
                 let mut default_filename = file_path
@@ -609,6 +788,36 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
 
                 return crate::commands::file_commands::export_markdown_cmd(
                     markdown.clone(),
+                    document.clone(),
+                    Some(file_path.clone()),
+                    default_filename,
+                );
+            }
+            Command::none()
+        }
+
+        Message::ExportHtmlClicked => {
+            if let MainState::Converted {
+                document,
+                file_path,
+                ..
+            } = &app.main_state
+            {
+                let mut default_filename = file_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "document".to_string());
+
+                if default_filename.ends_with(".pdf") {
+                    default_filename = default_filename.replace(".pdf", ".html");
+                } else {
+                    default_filename.push_str(".html");
+                }
+
+                return crate::commands::file_commands::export_html_cmd(
+                    document.clone(),
+                    app.config.clone(),
+                    Some(file_path.clone()),
                     default_filename,
                 );
             }
@@ -642,9 +851,10 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
         Message::ExportCompleted(result) => {
             match result {
                 Ok(path) => {
-                    println!("Exported successfully to {}", path);
+                    app.push_log(format!("Exported file: {}", path));
                 }
                 Err(e) => {
+                    app.push_log(format!("Export error: {}", e));
                     app.image_error = Some(format!("Export failed: {}", e));
                 }
             }

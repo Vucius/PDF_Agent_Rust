@@ -15,12 +15,20 @@ impl NativeTextExtractor {
     /// Extracts native PDF text using PDFium's C++ text engine, handling CIDFonts,
     /// `ToUnicode` CMaps, CJK encodings, CTM text scaling, and exact glyph bounding boxes.
     pub fn extract_page_text_pdfium(file_path: &Path, page_index: usize) -> Result<Vec<Line>> {
+        Self::extract_page_text_pdfium_with_password(file_path, page_index, None)
+    }
+
+    pub fn extract_page_text_pdfium_with_password(
+        file_path: &Path,
+        page_index: usize,
+        password: Option<&str>,
+    ) -> Result<Vec<Line>> {
         let pdfium = get_pdfium().map_err(crate::error::Error::Processing)?;
         let path_str = file_path.to_str().ok_or_else(|| {
             crate::error::Error::Processing("Invalid PDF file path encoding".to_string())
         })?;
         let doc = pdfium
-            .load_pdf_from_file(path_str, None)
+            .load_pdf_from_file(path_str, password)
             .map_err(|e| crate::error::Error::Processing(format!("PDFium load error: {:?}", e)))?;
 
         let pages = doc.pages();

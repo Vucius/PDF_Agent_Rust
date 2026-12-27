@@ -10,12 +10,13 @@ pub fn view<'a>(
     is_loading_image: bool,
     image_error: Option<&'a str>,
     cached_handle: Option<&'a iced::widget::image::Handle>,
+    zoom_level: f32,
 ) -> Element<'a, Message> {
     if total_pages == 0 {
         return column![
             text("Source PDF Preview").size(20).font(BOLD_FONT),
             Space::with_height(20),
-            text("Please click 'Open PDF' to select a document.")
+            text("Drop a PDF here or click 'Open PDF' to select a document.")
         ]
         .width(Length::Fill)
         .into();
@@ -37,7 +38,12 @@ pub fn view<'a>(
         .width(Length::Fill)
         .into()
     } else if let Some(handle) = cached_handle {
-        let image_widget = iced::widget::Image::new(handle.clone()).width(Length::Fill);
+        let img_width = if (zoom_level - 1.0).abs() < 0.01 {
+            Length::Fill
+        } else {
+            Length::Fixed((540.0 * zoom_level).clamp(240.0, 1600.0))
+        };
+        let image_widget = iced::widget::Image::new(handle.clone()).width(img_width);
         scrollable(image_widget)
             .id(pdf_scroll_id())
             .on_scroll(Message::PdfScrolled)
@@ -62,12 +68,19 @@ pub fn view<'a>(
         button("Next")
     };
 
+    let zoom_pct = (zoom_level * 100.0).round() as u32;
     let page_controls = row![
         prev_btn,
-        Space::with_width(15),
-        text(format!("Page {} of {}", current_page + 1, total_pages)).size(16),
-        Space::with_width(15),
+        Space::with_width(10),
+        text(format!("Page {} / {}", current_page + 1, total_pages)).size(14),
+        Space::with_width(10),
         next_btn,
+        Space::with_width(Length::Fill),
+        button(text("-").size(13)).on_press(Message::ZoomOutClicked),
+        Space::with_width(4),
+        button(text(format!("{}%", zoom_pct)).size(12)).on_press(Message::ZoomResetClicked),
+        Space::with_width(4),
+        button(text("+").size(13)).on_press(Message::ZoomInClicked),
     ]
     .align_items(iced::Alignment::Center);
 

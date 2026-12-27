@@ -1,4 +1,4 @@
-use crate::commands::settings_commands::RuntimeReadiness;
+use crate::commands::settings_commands::{HistorySummary, RuntimeReadiness};
 use crate::components::{api_key_editor, provider_selector};
 use crate::message::Message;
 use crate::theme::BOLD_FONT;
@@ -25,7 +25,9 @@ pub fn view<'a>(
     api_key: &'a str,
     readiness: &'a RuntimeReadiness,
     settings_status: Option<&'a str>,
-    recent_jobs_count: usize,
+    is_downloading_models: bool,
+    model_download_status: Option<&'a str>,
+    recent_history: &'a [HistorySummary],
 ) -> Element<'a, Message> {
     let title = text("Settings").size(28).font(BOLD_FONT);
 
@@ -123,7 +125,7 @@ pub fn view<'a>(
         .style(Color::from_rgb(0.65, 0.65, 0.72)),
         text(format!(
             "Saved Conversion History Records: {}",
-            recent_jobs_count
+            recent_history.len()
         ))
         .size(12)
         .style(Color::from_rgb(0.65, 0.65, 0.72)),
@@ -133,6 +135,30 @@ pub fn view<'a>(
         status_badge("OCR Detection (PP-OCRv5 Det)", readiness.detection_ready),
         status_badge("OCR Recognition (PP-OCRv5 Rec)", readiness.recognition_ready),
         status_badge("OCR Dictionary (ppocr_keys.txt)", readiness.dict_ready),
+        Space::with_height(8),
+        {
+            let mut dl_btn = button(if is_downloading_models {
+                "Downloading & Verifying Models..."
+            } else {
+                "Download / Verify Lightweight Models (~25 MB, Apache 2.0)"
+            })
+            .padding(8);
+            if !is_downloading_models {
+                dl_btn = dl_btn.on_press(Message::DownloadModelsClicked);
+            }
+            let mut dl_row = row![dl_btn]
+                .spacing(10)
+                .align_items(iced::Alignment::Center);
+            if let Some(msg) = model_download_status {
+                let color = if msg.starts_with("Model download failed") {
+                    Color::from_rgb(0.95, 0.35, 0.30)
+                } else {
+                    Color::from_rgb(0.18, 0.80, 0.44)
+                };
+                dl_row = dl_row.push(text(msg).size(12).style(color));
+            }
+            dl_row
+        },
     ]
     .spacing(4);
 
@@ -151,6 +177,37 @@ pub fn view<'a>(
         );
     }
 
+    let mut history_section = column![
+        text("Recent Conversion History").size(20).font(BOLD_FONT),
+        Space::with_height(6),
+    ]
+    .spacing(6);
+
+    if recent_history.is_empty() {
+        history_section = history_section.push(
+            text("No conversion records saved yet.")
+                .size(13)
+                .style(Color::from_rgb(0.65, 0.65, 0.72)),
+        );
+    } else {
+        for item in recent_history.iter().take(10) {
+            let label = format!(
+                "{}  —  {} ({} pages)",
+                item.file_name, item.status, item.total_pages
+            );
+            let mut r = row![text(label).size(13).width(Length::Fill)]
+                .spacing(10)
+                .align_items(iced::Alignment::Center);
+            if item.status == "completed" {
+                r = r.push(
+                    button(text("Open in Workspace").size(12))
+                        .on_press(Message::OpenHistoryJobClicked(item.job_id.clone())),
+                );
+            }
+            history_section = history_section.push(r);
+        }
+    }
+
     let content = column![
         title,
         Space::with_height(16),
@@ -159,6 +216,8 @@ pub fn view<'a>(
         pipeline_section,
         Space::with_height(18),
         readiness_section,
+        Space::with_height(18),
+        history_section,
         Space::with_height(20),
         save_row,
     ]

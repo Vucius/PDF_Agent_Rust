@@ -1,5 +1,5 @@
 use crate::commands::settings_commands::{
-    load_persisted_config, load_recent_jobs_count, RuntimeReadiness,
+    load_persisted_config, load_recent_history, HistorySummary, RuntimeReadiness,
 };
 use crate::message::{Message, Route};
 use crate::screens::{main_tab, settings_tab};
@@ -36,8 +36,22 @@ pub struct App {
     pub history_index: usize,
     pub config: pdf_agent_core::config::PipelineConfig,
     pub api_key: String,
+    pub pdf_password: String,
+    pub locked_pdf_path: Option<PathBuf>,
     pub preview: PreviewState,
     pub runtime_readiness: RuntimeReadiness,
+    pub recent_history: Vec<HistorySummary>,
+    pub logs: Vec<String>,
+}
+
+impl App {
+    pub fn push_log(&mut self, entry: impl Into<String>) {
+        self.logs.push(entry.into());
+        if self.logs.len() > 200 {
+            let overflow = self.logs.len() - 200;
+            self.logs.drain(0..overflow);
+        }
+    }
 }
 
 impl Application for App {
@@ -60,7 +74,8 @@ impl Application for App {
                 .unwrap_or_else(|_| "today".to_string());
             preview.tokens_used_today = db.get_tokens_used(&today).unwrap_or(0);
         }
-        preview.recent_jobs_count = load_recent_jobs_count();
+        let recent_history = load_recent_history(15);
+        preview.recent_jobs_count = recent_history.len();
 
         (
             Self {
@@ -85,8 +100,12 @@ impl Application for App {
                 history_index: 0,
                 config,
                 api_key,
+                pdf_password: String::new(),
+                locked_pdf_path: None,
                 preview,
                 runtime_readiness,
+                recent_history,
+                logs: vec!["Application initialized.".to_string()],
             },
             Command::none(),
         )
@@ -110,12 +129,20 @@ impl Application for App {
     }
 
     fn view(&self) -> Element<'_, Self::Message> {
+        let log_btn_label = if self.preview.show_logs {
+            format!("Hide Logs ({})", self.logs.len())
+        } else {
+            format!("Logs ({})", self.logs.len())
+        };
         let nav = row![
             button("Workspace").on_press(Message::TabChanged(Route::Main)),
             Space::with_width(10),
             button("Settings").on_press(Message::TabChanged(Route::Settings)),
+            Space::with_width(Length::Fill),
+            button(iced::widget::text(log_btn_label).size(13)).on_press(Message::ToggleLogsClicked),
         ]
         .padding(10)
+        .align_items(iced::Alignment::Center)
         .width(Length::Fill);
 
         let content: Element<'_, Self::Message> = match self.route {
@@ -135,13 +162,19 @@ impl Application for App {
                 self.history.len(),
                 &self.config,
                 &self.preview,
+                &self.recent_history,
+                &self.logs,
+                self.locked_pdf_path.as_deref(),
+                &self.pdf_password,
             ),
             Route::Settings => settings_tab::view(
                 &self.config,
                 &self.api_key,
                 &self.runtime_readiness,
                 self.preview.settings_status.as_deref(),
-                self.preview.recent_jobs_count,
+                self.preview.is_downloading_models,
+                self.preview.model_download_status.as_deref(),
+                &self.recent_history,
             ),
         };
 
@@ -152,12 +185,33 @@ impl Application for App {
         let rx_mutex = self.event_receiver.clone();
         let job_sub =
             Subscription::from_recipe(crate::subscriptions::job_events::JobEventsRecipe { rx_mutex });
-        let drop_sub = iced::event::listen_with(|event, _status| match event {
+        let events_sub = iced::event::listen_with(|event, status| match event {
             iced::Event::Window(_, iced::window::Event::FileDropped(path)) => {
                 Some(Message::FileDropped(path))
             }
+            iced::Event::Window(_, iced::window::Event::Resized { width, height }) => {
+                Some(Message::WindowResized(width, height))
+            }
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key, modifiers, ..
+            }) if status == iced::event::Status::Ignored && modifiers.command() => match key.as_ref()
+            {
+                iced::keyboard::Key::Character("o") => Some(Message::OpenFileClicked),
+                iced::keyboard::Key::Character("s") => Some(Message::ExportMarkdownClicked),
+                iced::keyboard::Key::Character("z") if modifiers.shift() => {
+                    Some(Message::RedoClicked)
+                }
+                iced::keyboard::Key::Character("z") => Some(Message::UndoClicked),
+                iced::keyboard::Key::Character("y") => Some(Message::RedoClicked),
+                iced::keyboard::Key::Character("=") | iced::keyboard::Key::Character("+") => {
+                    Some(Message::ZoomInClicked)
+                }
+                iced::keyboard::Key::Character("-") => Some(Message::ZoomOutClicked),
+                iced::keyboard::Key::Character("0") => Some(Message::ZoomResetClicked),
+                _ => None,
+            },
             _ => None,
         });
-        Subscription::batch(vec![job_sub, drop_sub])
+        Subscription::batch(vec![job_sub, events_sub])
     }
 }

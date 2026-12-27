@@ -22,6 +22,9 @@ struct Args {
     #[arg(long, default_value = "markdown")]
     format: String,
 
+    #[arg(long)]
+    password: Option<String>,
+
     #[arg(short, long, default_value_t = false)]
     verbose: bool,
 }
@@ -31,7 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
 
     println!("Loading PDF: {:?}", args.input);
-    let provider = PdfProvider::open(&args.input)?;
+    let provider = PdfProvider::open_with_password(&args.input, args.password.as_deref())?;
 
     let config = PipelineConfig {
         ocr_mode: args.ocr_mode.clone(),
@@ -179,7 +182,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| args.input.with_extension(default_ext));
 
     println!("Writing output to: {:?}", output_path);
-    std::fs::write(output_path, rendered)?;
+    std::fs::write(&output_path, rendered)?;
+
+    if let Some(parent) = output_path.parent() {
+        let asset_dir = if parent.as_os_str().is_empty() {
+            std::path::Path::new(".")
+        } else {
+            parent
+        };
+        if let Ok(exported_imgs) =
+            pdf_agent_pdf::export_document_images(&provider, &document, asset_dir, 150)
+        {
+            if exported_imgs > 0 {
+                println!(
+                    "Exported {} extracted figure(s) into {:?}/assets",
+                    exported_imgs, asset_dir
+                );
+            }
+        }
+    }
 
     println!("Conversion completed successfully!");
     Ok(())

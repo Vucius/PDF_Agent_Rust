@@ -39,6 +39,7 @@ pub fn view<'a>(
     tokens_used_today: i64,
     daily_limit: i64,
     sync_enabled: bool,
+    estimated_tokens: Option<usize>,
 ) -> Element<'a, Message> {
     let dot_color = status_color(state);
     let label = status_label(state);
@@ -68,7 +69,7 @@ pub fn view<'a>(
     .size(12)
     .style(Color::from_rgb(0.6, 0.6, 0.65));
 
-    let bar = row![
+    let mut bar = row![
         Space::with_width(8),
         status_dot,
         Space::with_width(4),
@@ -86,13 +87,26 @@ pub fn view<'a>(
         Space::with_width(12),
         sync_label,
         Space::with_width(12),
-        separator,
+        separator.clone(),
         Space::with_width(12),
         quota_label,
-        Space::with_width(Length::Fill),
     ]
     .align_items(iced::Alignment::Center)
     .height(28);
+
+    if let Some(est) = estimated_tokens {
+        bar = bar
+            .push(Space::with_width(12))
+            .push(separator)
+            .push(Space::with_width(12))
+            .push(
+                text(format!("Est: ~{} tok", format_limit(est as i64)))
+                    .size(12)
+                    .style(Color::from_rgb(0.6, 0.6, 0.65)),
+            );
+    }
+
+    let bar = bar.push(Space::with_width(Length::Fill));
 
     container(bar)
         .width(Length::Fill)

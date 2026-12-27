@@ -3658,6 +3658,7 @@ dependencies = [
  "pdf_agent_llm",
  "pdf_agent_pdf",
  "pdf_agent_storage",
+ "reqwest",
  "rfd",
  "serde",
  "serde_json",

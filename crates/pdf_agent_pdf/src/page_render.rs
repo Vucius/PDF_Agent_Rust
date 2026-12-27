@@ -9,14 +9,23 @@ pub fn render_pdf_page<P: AsRef<Path>>(
     page_index: usize,
     dpi: u32,
 ) -> Result<PageImage> {
+    render_pdf_page_with_password(file_path, page_index, dpi, None)
+}
+
+pub fn render_pdf_page_with_password<P: AsRef<Path>>(
+    file_path: P,
+    page_index: usize,
+    dpi: u32,
+    password: Option<&str>,
+) -> Result<PageImage> {
     let pdfium = get_pdfium().map_err(Error::Processing)?;
-    
+
     let path_str = file_path.as_ref().to_str().ok_or_else(|| {
         Error::Processing("Invalid path character encoding".to_string())
     })?;
-    
+
     let document = pdfium
-        .load_pdf_from_file(path_str, None)
+        .load_pdf_from_file(path_str, password)
         .map_err(|e| Error::Processing(format!("PDFium load error: {:?}", e)))?;
 
     let pages = document.pages();
