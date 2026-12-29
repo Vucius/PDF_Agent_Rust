@@ -12,6 +12,7 @@ pub enum Route {
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum Message {
+    NoOp,
     TabChanged(Route),
     OpenFileClicked,
     BatchConvertClicked,

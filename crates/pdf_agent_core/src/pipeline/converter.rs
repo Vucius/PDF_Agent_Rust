@@ -33,6 +33,7 @@ impl PdfConverter {
             processors: vec![
                 Box::new(DebugProcessor),
                 Box::new(OrderProcessor),
+                Box::new(BlockRelabelProcessor),
                 Box::new(TableProcessor),
                 Box::new(TableMergeProcessor),
                 Box::new(HeadingProcessor),
@@ -40,13 +41,13 @@ impl PdfConverter {
                 Box::new(EquationProcessor),
                 Box::new(ListProcessor),
                 Box::new(LineMergeProcessor),
-                Box::new(BlockRelabelProcessor),
                 Box::new(LlmSimpleMetaProcessor),
             ],
         }
     }
 
-    pub async fn convert(
+    /// Synchronous pipeline execution entry point suitable for `tokio::task::spawn_blocking`.
+    pub fn convert_sync(
         &self,
         job_id: &str,
         provider: &dyn DocumentProvider,
@@ -111,6 +112,17 @@ impl PdfConverter {
         };
 
         Ok((output, document))
+    }
+
+    pub async fn convert(
+        &self,
+        job_id: &str,
+        provider: &dyn DocumentProvider,
+        ctx: &PipelineContext,
+        cancel_token: &CancelToken,
+        event_sender: Option<UnboundedSender<JobEvent>>,
+    ) -> Result<(String, crate::schema::document::Document)> {
+        self.convert_sync(job_id, provider, ctx, cancel_token, event_sender)
     }
 }
 

@@ -74,14 +74,30 @@ impl DocumentProcessor for TableMergeProcessor {
             return Ok(());
         }
 
-        for i in 0..page_count - 1 {
+        // Iterate backwards so 3+ page spanning tables fold completely into the first page
+        for i in (0..page_count - 1).rev() {
+            let Some(prev_idx) = document.pages[i]
+                .blocks
+                .iter()
+                .rposition(|b| b.block_type != BlockType::Unknown)
+            else {
+                continue;
+            };
+            let Some(next_idx) = document.pages[i + 1]
+                .blocks
+                .iter()
+                .position(|b| b.block_type != BlockType::Unknown)
+            else {
+                continue;
+            };
+
             let has_ending_table = document.pages[i]
                 .blocks
-                .last()
+                .get(prev_idx)
                 .is_some_and(|b| b.block_type == BlockType::Table);
             let has_starting_table = document.pages[i + 1]
                 .blocks
-                .first()
+                .get(next_idx)
                 .is_some_and(|b| b.block_type == BlockType::Table);
 
             if !(has_ending_table && has_starting_table) {
@@ -90,10 +106,14 @@ impl DocumentProcessor for TableMergeProcessor {
 
             let prev_text_snapshot = document.pages[i]
                 .blocks
-                .last()
+                .get(prev_idx)
                 .map(|b| b.text.clone())
                 .unwrap_or_default();
-            let next_text_raw = document.pages[i + 1].blocks[0].text.clone();
+            let next_text_raw = document.pages[i + 1]
+                .blocks
+                .get(next_idx)
+                .map(|b| b.text.clone())
+                .unwrap_or_default();
 
             // If both are GFM pipe tables, verify column counts are compatible
             let prev_cols = prev_text_snapshot
@@ -107,21 +127,25 @@ impl DocumentProcessor for TableMergeProcessor {
             }
 
             let cleaned_next = Self::strip_continuation_header(&prev_text_snapshot, &next_text_raw);
-            let mut next_lines = document.pages[i + 1].blocks[0].lines.clone();
+            let mut next_lines = document.pages[i + 1]
+                .blocks
+                .get(next_idx)
+                .map(|b| b.lines.clone())
+                .unwrap_or_default();
 
-            let last_idx_prev_page = document.pages[i].blocks.len() - 1;
-            let prev_block = &mut document.pages[i].blocks[last_idx_prev_page];
-
-            if !cleaned_next.trim().is_empty() {
-                prev_block.text.push('\n');
-                prev_block.text.push_str(&cleaned_next);
+            if let Some(prev_block) = document.pages[i].blocks.get_mut(prev_idx) {
+                if !cleaned_next.trim().is_empty() {
+                    prev_block.text.push('\n');
+                    prev_block.text.push_str(&cleaned_next);
+                }
+                prev_block.lines.append(&mut next_lines);
             }
-            prev_block.lines.append(&mut next_lines);
 
-            let next_block = &mut document.pages[i + 1].blocks[0];
-            next_block.block_type = BlockType::Unknown;
-            next_block.text.clear();
-            next_block.lines.clear();
+            if let Some(next_block) = document.pages[i + 1].blocks.get_mut(next_idx) {
+                next_block.block_type = BlockType::Unknown;
+                next_block.text.clear();
+                next_block.lines.clear();
+            }
         }
 
         Ok(())
@@ -187,5 +211,30 @@ mod tests {
             doc.pages[0].blocks[0].text,
             "| Name | Score |\n| --- | --- |\n| Alice | 95 |\n| Bob | 98 |"
         );
+    }
+
+    #[test]
+    fn test_table_merge_spans_three_pages() {
+        let t1 = "| K | V |\n| --- | --- |\n| A | 1 |";
+        let t2 = "| K | V |\n| --- | --- |\n| B | 2 |";
+        let t3 = "| K | V |\n| --- | --- |\n| C | 3 |";
+        let page1 = Page::new(0, 600.0, 800.0, vec![make_block("t1", t1, BlockType::Table)]);
+        let page2 = Page::new(1, 600.0, 800.0, vec![make_block("t2", t2, BlockType::Table)]);
+        let page3 = Page::new(2, 600.0, 800.0, vec![make_block("t3", t3, BlockType::Table)]);
+
+        let mut doc = Document::new("three_pages.pdf".to_string(), vec![page1, page2, page3]);
+        let ctx = PipelineContext::new(
+            crate::config::PipelineConfig::default(),
+            ServiceRegistry::new(),
+        );
+
+        TableMergeProcessor.process(&mut doc, &ctx).unwrap();
+
+        assert_eq!(
+            doc.pages[0].blocks[0].text,
+            "| K | V |\n| --- | --- |\n| A | 1 |\n| B | 2 |\n| C | 3 |"
+        );
+        assert_eq!(doc.pages[1].blocks[0].block_type, BlockType::Unknown);
+        assert_eq!(doc.pages[2].blocks[0].block_type, BlockType::Unknown);
     }
 }

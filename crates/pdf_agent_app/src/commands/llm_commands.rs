@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 pub fn submit_feedback_cmd(
     file_path: Option<PathBuf>,
+    pdf_password: Option<String>,
     document: Document,
     block_id: String,
     feedback: String,
@@ -49,7 +50,7 @@ pub fn submit_feedback_cmd(
             // Render & crop the selected Block region at high DPI (192 DPI) for multimodal grounding
             let crop_attachment = if let Some(pdf_path) = file_path {
                 let dpi = config.models.dpi_ocr.max(150);
-                crop_block_as_llm_image(pdf_path, page_idx, target_bbox, dpi).await
+                crop_block_as_llm_image(pdf_path, pdf_password, page_idx, target_bbox, dpi).await
             } else {
                 None
             };
@@ -120,6 +121,7 @@ pub fn submit_feedback_cmd(
 /// ONNX OCR engine (`PP-OCRv5_mobile`) without spending any external LLM tokens.
 pub fn re_ocr_block_cmd(
     file_path: Option<PathBuf>,
+    pdf_password: Option<String>,
     document: Document,
     block_id: String,
     config: PipelineConfig,
@@ -146,8 +148,11 @@ pub fn re_ocr_block_cmd(
             let model_cfg = config.models.clone();
 
             let (rebuilt_text, avg_conf) = tokio::task::spawn_blocking(move || {
-                let provider = pdf_agent_pdf::PdfProvider::open(&pdf_path)
-                    .map_err(|e| format!("Failed to open PDF for Re-OCR: {}", e))?;
+                let provider = pdf_agent_pdf::PdfProvider::open_with_password(
+                    &pdf_path,
+                    pdf_password.as_deref(),
+                )
+                .map_err(|e| format!("Failed to open PDF for Re-OCR: {}", e))?;
                 let (crop_img, _) = provider
                     .render_region(page_idx, target_bbox, dpi, 6.0)
                     .map_err(|e| format!("Failed to crop PDF block: {}", e))?;
@@ -271,6 +276,7 @@ fn is_cjk(c: char) -> bool {
 
 async fn crop_block_as_llm_image(
     pdf_path: PathBuf,
+    pdf_password: Option<String>,
     page_idx: usize,
     bbox: BBox,
     dpi: u32,
@@ -280,7 +286,11 @@ async fn crop_block_as_llm_image(
     }
 
     tokio::task::spawn_blocking(move || {
-        let provider = pdf_agent_pdf::PdfProvider::open(&pdf_path).ok()?;
+        let provider = pdf_agent_pdf::PdfProvider::open_with_password(
+            &pdf_path,
+            pdf_password.as_deref(),
+        )
+        .ok()?;
         let (crop_img, _) = provider.render_region(page_idx, bbox, dpi, 6.0).ok()?;
         let png_bytes = pdf_agent_pdf::encode_page_image_png(&crop_img).ok()?;
         Some(LlmImage {

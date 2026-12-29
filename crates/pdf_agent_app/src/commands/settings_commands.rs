@@ -338,8 +338,11 @@ fn parse_markdown_blocks(
                 .trim()
                 .to_string();
             (BlockType::Equation, inner)
-        } else if trimmed.starts_with("* ") || trimmed.starts_with("- ") {
-            (BlockType::ListItem, trimmed[2..].trim().to_string())
+        } else if let Some(rest) = trimmed
+            .strip_prefix("* ")
+            .or_else(|| trimmed.strip_prefix("- "))
+        {
+            (BlockType::ListItem, rest.trim().to_string())
         } else {
             (BlockType::Text, trimmed.to_string())
         };

@@ -172,7 +172,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let default_ext = match args.format.as_str() {
+    let default_ext = match args.format.trim().to_ascii_lowercase().as_str() {
         "json" => "json",
         "html" => "html",
         _ => "md",

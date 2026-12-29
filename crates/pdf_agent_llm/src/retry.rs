@@ -43,19 +43,19 @@ where
     Fut: std::future::Future<Output = Result<T, E>>,
     E: std::fmt::Display,
 {
-    let mut last_err = None;
-    for attempt in 0..=config.max_retries {
+    let mut attempt = 0u32;
+    loop {
         match f().await {
             Ok(val) => return Ok(val),
             Err(e) => {
-                last_err = Some(e);
-                if attempt < config.max_retries {
-                    tokio::time::sleep(config.delay_for_attempt(attempt)).await;
+                if attempt >= config.max_retries {
+                    return Err(e);
                 }
+                tokio::time::sleep(config.delay_for_attempt(attempt)).await;
+                attempt += 1;
             }
         }
     }
-    Err(last_err.unwrap())
 }
 
 #[cfg(test)]

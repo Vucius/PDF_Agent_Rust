@@ -30,7 +30,7 @@ impl ListProcessor {
                     .nth(i + 2)
                     .map(|(idx, _)| idx)
                     .unwrap_or(trimmed.len());
-                return Some(trimmed[prefix_len..].trim().to_string());
+                return Some(trimmed.get(prefix_len..).unwrap_or("").trim().to_string());
             }
         }
         None

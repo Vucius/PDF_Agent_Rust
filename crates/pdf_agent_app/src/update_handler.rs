@@ -20,6 +20,8 @@ const MAX_HISTORY_DEPTH: usize = 20;
 /// Application-trait skeleton (< 200 lines).
 pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
     match message {
+        Message::NoOp => Command::none(),
+
         // ─── 路由 ───
         Message::TabChanged(route) => {
             app.route = route;
@@ -32,7 +34,11 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
         }
 
         // ─── PDF 文件操作 ───
-        Message::OpenFileClicked => crate::commands::file_commands::pick_file_cmd(),
+        Message::OpenFileClicked => {
+            app.pdf_password.clear();
+            app.locked_pdf_path = None;
+            crate::commands::file_commands::pick_file_cmd()
+        }
 
         Message::BatchConvertClicked => {
             if app.preview.is_batch_running {
@@ -66,6 +72,9 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                 Ok((path, markdown, document)) => {
                     let page_count = document.pages.len().max(1);
                     app.route = Route::Main;
+                    app.pdf_password.clear();
+                    app.locked_pdf_path = None;
+                    app.current_job_id = None;
                     app.current_file_path = Some(path.clone());
                     app.current_page_index = 0;
                     app.total_pages = page_count;
@@ -104,7 +113,11 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
             Command::none()
         }
 
-        Message::FileDropped(path) => crate::commands::file_commands::load_pdf_cmd(path),
+        Message::FileDropped(path) => {
+            app.pdf_password.clear();
+            app.locked_pdf_path = None;
+            crate::commands::file_commands::load_pdf_cmd(path)
+        }
 
         Message::PdfLoaded { path, page_count } => {
             app.push_log(format!(
@@ -114,6 +127,9 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                     .unwrap_or_default(),
                 page_count
             ));
+            if let Some(prev_job) = app.current_job_id.take() {
+                app.job_manager.cancel_job(&prev_job);
+            }
             app.locked_pdf_path = None;
             app.current_file_path = Some(path.clone());
             app.main_state = MainState::PdfLoaded {
@@ -126,8 +142,19 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
             app.cached_pdf_handle = None;
             app.is_loading_image = true;
             app.image_error = None;
+            app.selected_block_id = None;
+            app.preview.is_direct_editing = false;
+            app.diff_mode = false;
+            app.patch_preview = None;
+            app.history.clear();
+            app.history_index = 0;
             let pw = (!app.pdf_password.is_empty()).then(|| app.pdf_password.clone());
-            crate::commands::file_commands::render_page_with_password_cmd(path, 0, 150, pw)
+            crate::commands::file_commands::render_page_with_password_cmd(
+                path,
+                0,
+                app.config.models.dpi_preview.max(120),
+                pw,
+            )
         }
 
         Message::PdfPasswordRequired(path) => {
@@ -260,7 +287,18 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
         }
 
         Message::WindowResized(w, h) => {
-            save_window_size(w, h);
+            if w >= 200 && h >= 200 {
+                let (lw, lh) = app.last_window_size_saved;
+                let moved_enough = w.abs_diff(lw) >= 8 || h.abs_diff(lh) >= 8;
+                let cooldown_ok = app
+                    .last_window_save_at
+                    .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(500));
+                if moved_enough && cooldown_ok {
+                    app.last_window_size_saved = (w, h);
+                    app.last_window_save_at = Some(std::time::Instant::now());
+                    save_window_size(w, h);
+                }
+            }
             Command::none()
         }
 
@@ -281,11 +319,14 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
         // ─── 转换流程 ───
         Message::ConvertClicked => {
             if let Some(ref file_path) = app.current_file_path {
+                if let Some(prev_job) = app.current_job_id.take() {
+                    app.job_manager.cancel_job(&prev_job);
+                }
                 let job_id = format!(
                     "job_{}",
                     std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
+                        .unwrap_or_default()
                         .as_millis()
                 );
                 app.current_job_id = Some(job_id.clone());
@@ -305,6 +346,9 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
         }
 
         Message::ConvertJobStarted(job_id) => {
+            if app.current_job_id.as_deref() != Some(job_id.as_str()) {
+                return Command::none();
+            }
             if let Some(ref path) = app.current_file_path {
                 app.main_state = MainState::Converting {
                     file_path: path.clone(),
@@ -321,6 +365,9 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
         }
 
         Message::JobProgressUpdate(progress) => {
+            if app.current_job_id.as_deref() != Some(progress.job_id.as_str()) {
+                return Command::none();
+            }
             if let Some(ref path) = app.current_file_path {
                 app.main_state = MainState::Converting {
                     file_path: path.clone(),
@@ -335,6 +382,10 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
             markdown,
             document,
         } => {
+            if app.current_job_id.as_deref() != Some(job_id.as_str()) {
+                return Command::none();
+            }
+            app.current_job_id = None;
             if let Some(path) = app.current_file_path.clone() {
                 app.push_log(format!(
                     "Conversion finished ({}): {} pages",
@@ -367,6 +418,10 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
         }
 
         Message::JobFailed { job_id, error } => {
+            if app.current_job_id.as_deref() != Some(job_id.as_str()) {
+                return Command::none();
+            }
+            app.current_job_id = None;
             if let Some(ref path) = app.current_file_path {
                 persist_conversion_job(&job_id, path, app.total_pages, None, Some(&error));
                 app.recent_history = load_recent_history(15);
@@ -380,8 +435,9 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
         }
 
         Message::CancelClicked => {
-            if let Some(ref job_id) = app.current_job_id {
-                app.job_manager.cancel_job(job_id);
+            if let Some(job_id) = app.current_job_id.take() {
+                app.job_manager.cancel_job(&job_id);
+                app.push_log(format!("Cancelled conversion job {}", job_id));
             }
             if let Some(ref path) = app.current_file_path {
                 app.main_state = MainState::PdfLoaded {
@@ -408,8 +464,10 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                 if let MainState::Converted { document, .. } = &app.main_state {
                     app.preview.is_patching = true;
                     app.image_error = None;
+                    let pw = (!app.pdf_password.is_empty()).then(|| app.pdf_password.clone());
                     let cmd = crate::commands::llm_commands::submit_feedback_cmd(
                         app.current_file_path.clone(),
+                        pw,
                         document.clone(),
                         block_id.clone(),
                         app.feedback_input.clone(),
@@ -556,8 +614,10 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                     app.preview.is_patching = true;
                     app.preview.is_direct_editing = false;
                     app.image_error = None;
+                    let pw = (!app.pdf_password.is_empty()).then(|| app.pdf_password.clone());
                     return crate::commands::llm_commands::re_ocr_block_cmd(
                         app.current_file_path.clone(),
+                        pw,
                         document.clone(),
                         block_id.clone(),
                         app.config.clone(),
@@ -593,9 +653,14 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
         Message::AcceptPatchClicked => {
             app.diff_mode = false;
             app.patch_preview = None;
-            app.history_index = app.history.len() - 1;
-            if let Some(ref path) = app.current_file_path {
-                let (doc, md) = &app.history[app.history_index];
+            if app.history.is_empty() {
+                return Command::none();
+            }
+            app.history_index = app.history.len().saturating_sub(1);
+            if let (Some(path), Some((doc, md))) = (
+                app.current_file_path.as_ref(),
+                app.history.get(app.history_index),
+            ) {
                 app.main_state = MainState::Converted {
                     file_path: path.clone(),
                     markdown: md.clone(),
@@ -615,10 +680,17 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
 
         // ─── 版本历史 ───
         Message::UndoClicked => {
+            if app.diff_mode {
+                app.diff_mode = false;
+                app.patch_preview = None;
+                app.history.truncate(app.history_index + 1);
+            }
             if app.history_index > 0 {
                 app.history_index -= 1;
-                if let Some(ref path) = app.current_file_path {
-                    let (doc, md) = &app.history[app.history_index];
+                if let (Some(path), Some((doc, md))) = (
+                    app.current_file_path.as_ref(),
+                    app.history.get(app.history_index),
+                ) {
                     app.main_state = MainState::Converted {
                         file_path: path.clone(),
                         markdown: md.clone(),
@@ -631,10 +703,17 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
         }
 
         Message::RedoClicked => {
+            if app.diff_mode {
+                app.diff_mode = false;
+                app.patch_preview = None;
+                app.history.truncate(app.history_index + 1);
+            }
             if app.history_index + 1 < app.history.len() {
                 app.history_index += 1;
-                if let Some(ref path) = app.current_file_path {
-                    let (doc, md) = &app.history[app.history_index];
+                if let (Some(path), Some((doc, md))) = (
+                    app.current_file_path.as_ref(),
+                    app.history.get(app.history_index),
+                ) {
                     app.main_state = MainState::Converted {
                         file_path: path.clone(),
                         markdown: md.clone(),
@@ -775,21 +854,13 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                 file_path,
             } = &app.main_state
             {
-                let mut default_filename = file_path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "document".to_string());
-
-                if default_filename.ends_with(".pdf") {
-                    default_filename = default_filename.replace(".pdf", ".md");
-                } else {
-                    default_filename.push_str(".md");
-                }
-
+                let default_filename = export_filename_with_ext(file_path, "md");
+                let pw = (!app.pdf_password.is_empty()).then(|| app.pdf_password.clone());
                 return crate::commands::file_commands::export_markdown_cmd(
                     markdown.clone(),
                     document.clone(),
                     Some(file_path.clone()),
+                    pw,
                     default_filename,
                 );
             }
@@ -803,21 +874,13 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                 ..
             } = &app.main_state
             {
-                let mut default_filename = file_path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "document".to_string());
-
-                if default_filename.ends_with(".pdf") {
-                    default_filename = default_filename.replace(".pdf", ".html");
-                } else {
-                    default_filename.push_str(".html");
-                }
-
+                let default_filename = export_filename_with_ext(file_path, "html");
+                let pw = (!app.pdf_password.is_empty()).then(|| app.pdf_password.clone());
                 return crate::commands::file_commands::export_html_cmd(
                     document.clone(),
                     app.config.clone(),
                     Some(file_path.clone()),
+                    pw,
                     default_filename,
                 );
             }
@@ -829,17 +892,7 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                 document, file_path, ..
             } = &app.main_state
             {
-                let mut default_filename = file_path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "document".to_string());
-
-                if default_filename.ends_with(".pdf") {
-                    default_filename = default_filename.replace(".pdf", ".json");
-                } else {
-                    default_filename.push_str(".json");
-                }
-
+                let default_filename = export_filename_with_ext(file_path, "json");
                 return crate::commands::file_commands::export_json_cmd(
                     document.clone(),
                     default_filename,
@@ -854,8 +907,10 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                     app.push_log(format!("Exported file: {}", path));
                 }
                 Err(e) => {
-                    app.push_log(format!("Export error: {}", e));
-                    app.image_error = Some(format!("Export failed: {}", e));
+                    app.push_log(format!("Export notice: {}", e));
+                    if e != "Export cancelled by user" {
+                        app.image_error = Some(format!("Export failed: {}", e));
+                    }
                 }
             }
             Command::none()
@@ -936,18 +991,29 @@ fn sync_to_block_position(app: &mut App, target_page: usize, ratio_y: f32) -> Co
             app.is_loading_image = true;
             app.image_error = None;
             app.cached_pdf_handle = None;
+            let pw = (!app.pdf_password.is_empty()).then(|| app.pdf_password.clone());
             cmds.insert(
                 0,
-                crate::commands::file_commands::render_page_cmd(
+                crate::commands::file_commands::render_page_with_password_cmd(
                     path.clone(),
                     target_page,
                     app.config.models.dpi_preview.max(120),
+                    pw,
                 ),
             );
         }
     }
 
     Command::batch(cmds)
+}
+
+fn export_filename_with_ext(file_path: &std::path::Path, ext: &str) -> String {
+    let stem = file_path
+        .file_stem()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "document".to_string());
+    format!("{}.{}", stem, ext)
 }
 
 /// Finds the next block flagged with `needs_review == true` after `current_id` (wrapping around).
@@ -1034,5 +1100,124 @@ mod tests {
 
         let wrapped = find_next_review_block(&doc, Some("p1_b0")).expect("wrapped");
         assert_eq!(wrapped.0, "p0_b1");
+    }
+
+    #[test]
+    fn test_export_filename_with_ext_handles_uppercase_and_multi_dots() {
+        use std::path::Path;
+        assert_eq!(
+            export_filename_with_ext(Path::new("/tmp/REPORT.PDF"), "md"),
+            "REPORT.md"
+        );
+        assert_eq!(
+            export_filename_with_ext(Path::new("/tmp/my.pdf.backup.pdf"), "html"),
+            "my.pdf.backup.html"
+        );
+        assert_eq!(
+            export_filename_with_ext(Path::new("/tmp/plain_name"), "json"),
+            "plain_name.json"
+        );
+    }
+
+    fn make_test_app() -> App {
+        App {
+            route: Route::Main,
+            main_state: MainState::Empty,
+            feedback_input: String::new(),
+            job_manager: std::sync::Arc::new(pdf_agent_core::runtime::JobManager::new()),
+            current_job_id: None,
+            current_file_path: None,
+            event_receiver: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            current_page_index: 0,
+            total_pages: 0,
+            rendered_page_image: None,
+            cached_pdf_handle: None,
+            is_loading_image: false,
+            image_error: None,
+            selected_block_id: None,
+            block_editor: text_editor::Content::new(),
+            diff_mode: false,
+            patch_preview: None,
+            history: Vec::new(),
+            history_index: 0,
+            config: pdf_agent_core::config::PipelineConfig::default(),
+            api_key: String::new(),
+            pdf_password: String::new(),
+            locked_pdf_path: None,
+            preview: crate::state::PreviewState::default(),
+            runtime_readiness: RuntimeReadiness {
+                pdfium_ready: false,
+                models_dir: std::path::PathBuf::new(),
+                layout_ready: false,
+                detection_ready: false,
+                recognition_ready: false,
+                dict_ready: false,
+            },
+            recent_history: Vec::new(),
+            logs: Vec::new(),
+            last_window_size_saved: (0, 0),
+            last_window_save_at: None,
+        }
+    }
+
+    #[test]
+    fn test_stale_job_events_are_ignored_after_cancel() {
+        let mut app = make_test_app();
+        let path = std::path::PathBuf::from("sample.pdf");
+        app.current_file_path = Some(path.clone());
+        app.total_pages = 3;
+        app.current_job_id = Some("job_1".to_string());
+
+        let _ = handle_message(&mut app, Message::CancelClicked);
+        assert!(app.current_job_id.is_none());
+        assert!(matches!(app.main_state, MainState::PdfLoaded { .. }));
+
+        // Delayed JobFailed from cancelled job must not clobber state
+        let _ = handle_message(
+            &mut app,
+            Message::JobFailed {
+                job_id: "job_1".to_string(),
+                error: "Operation cancelled".to_string(),
+            },
+        );
+        assert!(matches!(app.main_state, MainState::PdfLoaded { .. }));
+    }
+
+    #[test]
+    fn test_accept_patch_empty_history_safe_and_undo_exits_diff_mode() {
+        let mut app = make_test_app();
+        // AcceptPatchClicked with empty history must not panic
+        let _ = handle_message(&mut app, Message::AcceptPatchClicked);
+        assert!(!app.diff_mode);
+
+        let path = std::path::PathBuf::from("doc.pdf");
+        let d0 = Document::new("doc.pdf".to_string(), vec![]);
+        let d1 = Document::new("doc.pdf".to_string(), vec![]);
+        let d2 = Document::new("doc.pdf".to_string(), vec![]);
+        app.current_file_path = Some(path.clone());
+        app.history = vec![
+            (d0, "v0".to_string()),
+            (d1.clone(), "v1".to_string()),
+            (d2, "v2_pending".to_string()),
+        ];
+        app.history_index = 1;
+        app.diff_mode = true;
+        app.patch_preview = Some("v2_pending".to_string());
+        app.main_state = MainState::Converted {
+            file_path: path,
+            markdown: "v1".to_string(),
+            document: d1,
+        };
+
+        let _ = handle_message(&mut app, Message::UndoClicked);
+        assert!(!app.diff_mode);
+        assert!(app.patch_preview.is_none());
+        assert_eq!(app.history_index, 0);
+        assert_eq!(app.history.len(), 2);
+        if let MainState::Converted { markdown, .. } = &app.main_state {
+            assert_eq!(markdown, "v0");
+        } else {
+            panic!("expected Converted state");
+        }
     }
 }

@@ -68,3 +68,19 @@ flowchart LR
 - 根目录 `LICENSE` 与 `README.md` 统一为 **Apache License 2.0**。
 - `Cargo.lock` 移出 `.gitignore` 纳入版本管理，保障跨平台可复现构建。
 - 同步更新 `README.md`、`models/README.md`（含精确 SHA-256 校验值）、`docs/roadmap.md` 与 `docs/direction-review-and-improvement-plan.md`；旧 `convert_models.py` 标记为历史归档不删除。
+
+### M6：双端 CI/CD 与 `v0.1.0` 产品功能完整度收口 ✅
+- 新增 `.github/workflows/ci.yml`（macOS arm64 + Windows x64 并行 `--locked` Clippy `-D warnings` 与全量测试）与 `.github/workflows/release.yml`（双端打包自带 PDFium 的 `.app`/`.exe` 便携包、CLI 冒烟校验、`SHA256SUMS.txt` 与 GitHub Releases 自动发布）。
+- 补齐 `BlockType::Image` 插图自动裁剪导出 `assets/*.png`、语义化 `HtmlRenderer` 与桌面端 `Export HTML` 按钮。
+- 桌面端内置一键下载并校验轻量 ONNX 模型（纯 Rust FIPS 180-4 SHA-256 + 原子 `.part` 落盘 + `inference.yml` 词表解析 + `HF_ENDPOINT` 镜像支持）。
+- 接入多文件 `Batch PDFs` 并发批量转换队列与 SQLite 最近转换历史一键回看加载。
+- 补齐 PDF `50%–250%` 缩放、全局快捷键（`Cmd/Ctrl + O/S/Z/Y/+/-/0`）、窗口尺寸持久化、顶部可折叠活动日志面板、状态栏 Token 费用预估，以及 Windows Release 模式隐藏控制台黑框（`windows_subsystem = "windows"`）。
+- 补实 3 个核心处理器（多页重复页眉/页脚与页码剔除、跨页续表表头去重、文档结构元数据统计），并在 `PdfProvider`、CLI（`--password`）与桌面端全链路支持加密 PDF 密码解锁；全工作区单测扩充至 **80/80** 全绿。
+
+---
+
+## 后续可选规划（`v0.2+`）
+- 左侧 PDF 画布反向点击选块与右侧 Markdown 富文本可视化预览。
+- 自定义应用图标（`.icns` / `.ico`）、深色主题切换、macOS 代码签名与公证、Windows 安装向导及 Linux 端 CI/打包。
+- 历史遗留文件与冗余占位模块清理（`convert_models.py`、旧根目录 `tests/end_to_end_test.rs`、`state/app_state.rs`、`state/settings_state.rs`）。
+

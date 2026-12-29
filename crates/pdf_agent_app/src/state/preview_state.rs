@@ -58,10 +58,17 @@ pub fn extract_page_markdown_section(full_markdown: &str, page_index: usize) -> 
     };
 
     let after_marker = start_pos + marker.len();
-    if let Some(rel_next) = full_markdown[after_marker..].find("<!-- Page ") {
-        full_markdown[start_pos..after_marker + rel_next].trim()
+    let tail = full_markdown.get(after_marker..).unwrap_or("");
+    if let Some(rel_next) = tail.find("<!-- Page ") {
+        full_markdown
+            .get(start_pos..after_marker + rel_next)
+            .unwrap_or(full_markdown)
+            .trim()
     } else {
-        full_markdown[start_pos..].trim()
+        full_markdown
+            .get(start_pos..)
+            .unwrap_or(full_markdown)
+            .trim()
     }
 }
 

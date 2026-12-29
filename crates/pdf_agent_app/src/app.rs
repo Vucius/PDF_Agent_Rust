@@ -42,6 +42,8 @@ pub struct App {
     pub runtime_readiness: RuntimeReadiness,
     pub recent_history: Vec<HistorySummary>,
     pub logs: Vec<String>,
+    pub last_window_size_saved: (u32, u32),
+    pub last_window_save_at: Option<std::time::Instant>,
 }
 
 impl App {
@@ -106,6 +108,8 @@ impl Application for App {
                 runtime_readiness,
                 recent_history,
                 logs: vec!["Application initialized.".to_string()],
+                last_window_size_saved: (0, 0),
+                last_window_save_at: None,
             },
             Command::none(),
         )

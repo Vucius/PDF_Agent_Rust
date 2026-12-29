@@ -196,7 +196,10 @@ pub fn view<'a>(
         .width(Length::Fill)
         .height(Length::Fill);
 
-    let is_pdf_loaded = !matches!(state, MainState::Empty | MainState::Converting { .. });
+    let is_pdf_loaded = !matches!(
+        state,
+        MainState::Empty | MainState::Converting { .. } | MainState::Failed { file_path: None, .. }
+    ) && locked_pdf_path.is_none();
     let is_converting = matches!(state, MainState::Converting { .. });
     let is_converted = matches!(state, MainState::Converted { .. });
 

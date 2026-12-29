@@ -34,7 +34,7 @@ impl JobManager {
         let cancel_token = CancelToken::new();
 
         {
-            let mut active = self.active_jobs.lock().unwrap();
+            let mut active = self.active_jobs.lock().unwrap_or_else(|e| e.into_inner());
             active.insert(
                 job_id.clone(),
                 ActiveJob {
@@ -53,26 +53,42 @@ impl JobManager {
                 job_id: job_id_clone.clone(),
             });
 
-            match converter_clone
-                .convert(&job_id_clone, &*provider, &ctx, &cancel_token, Some(tx_clone.clone()))
-                .await
-            {
-                Ok((markdown, document)) => {
+            let blocking_job_id = job_id_clone.clone();
+            let blocking_tx = tx_clone.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                converter_clone.convert_sync(
+                    &blocking_job_id,
+                    &*provider,
+                    &ctx,
+                    &cancel_token,
+                    Some(blocking_tx),
+                )
+            })
+            .await;
+
+            match result {
+                Ok(Ok((markdown, document))) => {
                     let _ = tx_clone.send(JobEvent::Finished {
                         job_id: job_id_clone.clone(),
                         markdown,
                         document,
                     });
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     let _ = tx_clone.send(JobEvent::Failed {
                         job_id: job_id_clone.clone(),
                         error: e.to_string(),
                     });
                 }
+                Err(join_err) => {
+                    let _ = tx_clone.send(JobEvent::Failed {
+                        job_id: job_id_clone.clone(),
+                        error: format!("Conversion worker terminated unexpectedly: {}", join_err),
+                    });
+                }
             }
 
-            let mut active = active_jobs_clone.lock().unwrap();
+            let mut active = active_jobs_clone.lock().unwrap_or_else(|e| e.into_inner());
             active.remove(&job_id_clone);
         });
 
@@ -80,7 +96,7 @@ impl JobManager {
     }
 
     pub fn cancel_job(&self, job_id: &str) -> bool {
-        let mut active = self.active_jobs.lock().unwrap();
+        let mut active = self.active_jobs.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(job) = active.remove(job_id) {
             job.cancel_token.cancel();
             true

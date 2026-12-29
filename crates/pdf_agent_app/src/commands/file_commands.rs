@@ -113,69 +113,70 @@ async fn run_batch_conversion(
 
         tasks.push(tokio::spawn(async move {
             let _permit = sem.acquire_owned().await.map_err(|e| e.to_string())?;
-            let provider =
-                pdf_agent_pdf::PdfProvider::open(&pdf_path).map_err(|e| e.to_string())?;
+            tokio::task::spawn_blocking(move || {
+                let provider =
+                    pdf_agent_pdf::PdfProvider::open(&pdf_path).map_err(|e| e.to_string())?;
 
-            let mut registry = ServiceRegistry::new();
-            let ocr = Arc::new(pdf_agent_inference::predictors::OcrPredictor::with_manager(
-                mgr.clone(),
-            ));
-            registry.register(Arc::new(
-                pdf_agent_core::providers::traits::OcrService::new(ocr),
-            ));
-            let layout = Arc::new(
-                pdf_agent_inference::predictors::LayoutPredictor::with_manager(mgr),
-            );
-            registry.register(Arc::new(
-                pdf_agent_core::providers::traits::LayoutService::new(layout),
-            ));
-            let llm = pdf_agent_llm::create_llm_service(
-                &cfg.llm.provider,
-                key,
-                cfg.llm.base_url.clone(),
-                cfg.llm.model_name.clone(),
-            );
-            registry.register(Arc::new(
-                pdf_agent_core::providers::traits::LlmServiceWrapper::new(llm),
-            ));
+                let mut registry = ServiceRegistry::new();
+                let ocr = Arc::new(pdf_agent_inference::predictors::OcrPredictor::with_manager(
+                    mgr.clone(),
+                ));
+                registry.register(Arc::new(
+                    pdf_agent_core::providers::traits::OcrService::new(ocr),
+                ));
+                let layout = Arc::new(
+                    pdf_agent_inference::predictors::LayoutPredictor::with_manager(mgr),
+                );
+                registry.register(Arc::new(
+                    pdf_agent_core::providers::traits::LayoutService::new(layout),
+                ));
+                let llm = pdf_agent_llm::create_llm_service(
+                    &cfg.llm.provider,
+                    key,
+                    cfg.llm.base_url.clone(),
+                    cfg.llm.model_name.clone(),
+                );
+                registry.register(Arc::new(
+                    pdf_agent_core::providers::traits::LlmServiceWrapper::new(llm),
+                ));
 
-            let ctx = PipelineContext::new(cfg, registry);
-            let cancel = CancelToken::new();
-            let job_id = format!(
-                "batch_{}_{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0),
-                pdf_path
+                let ctx = PipelineContext::new(cfg, registry);
+                let cancel = CancelToken::new();
+                let job_id = format!(
+                    "batch_{}_{}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0),
+                    pdf_path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "doc".to_string())
+                );
+
+                let (rendered, document) = PdfConverter::new()
+                    .convert_sync(&job_id, &provider, &ctx, &cancel, None)
+                    .map_err(|e| format!("{}: {}", pdf_path.display(), e))?;
+
+                let stem = pdf_path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "doc".to_string())
-            );
+                    .unwrap_or_else(|| "document".to_string());
+                let out_file = out_dir.join(format!("{}.{}", stem, ext_str));
+                std::fs::write(&out_file, &rendered).map_err(|e| e.to_string())?;
 
-            let (rendered, document) = PdfConverter::new()
-                .convert(&job_id, &provider, &ctx, &cancel, None)
-                .await
-                .map_err(|e| format!("{}: {}", pdf_path.display(), e))?;
-
-            let stem = pdf_path
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "document".to_string());
-            let out_file = out_dir.join(format!("{}.{}", stem, ext_str));
-            tokio::fs::write(&out_file, &rendered)
-                .await
-                .map_err(|e| e.to_string())?;
-
-            let _ = pdf_agent_pdf::export_document_images(&provider, &document, &out_dir, 150);
-            crate::commands::settings_commands::persist_conversion_job(
-                &job_id,
-                &pdf_path,
-                document.pages.len(),
-                Some(&rendered),
-                None,
-            );
-            Ok::<(), String>(())
+                let _ = pdf_agent_pdf::export_document_images(&provider, &document, &out_dir, 150);
+                crate::commands::settings_commands::persist_conversion_job(
+                    &job_id,
+                    &pdf_path,
+                    document.pages.len(),
+                    Some(&rendered),
+                    None,
+                );
+                Ok::<(), String>(())
+            })
+            .await
+            .map_err(|e| e.to_string())?
         }));
     }
 
@@ -204,21 +205,30 @@ pub fn pick_file_cmd() -> Command<Message> {
                 .add_filter("PDF files", &["pdf"])
                 .pick_file()
                 .await;
-            file.map(|f| f.path().to_path_buf())
+            let handle = file?;
+            let path = handle.path().to_path_buf();
+            let path_for_err = path.clone();
+            let open_res = tokio::task::spawn_blocking(move || {
+                let provider = pdf_agent_pdf::PdfProvider::open(&path).map_err(|e| e.to_string())?;
+                use pdf_agent_core::providers::traits::DocumentProvider;
+                let page_count = provider.page_count().unwrap_or(0);
+                Ok::<(PathBuf, usize), String>((path, page_count))
+            })
+            .await;
+
+            Some(match open_res {
+                Ok(Ok((path, page_count))) => Ok((path, page_count)),
+                Ok(Err(e)) => Err((path_for_err, e)),
+                Err(e) => Err((path_for_err, e.to_string())),
+            })
         },
-        |path_opt| match path_opt {
-            Some(path) => match pdf_agent_pdf::PdfProvider::open(&path) {
-                Ok(provider) => {
-                    use pdf_agent_core::providers::traits::DocumentProvider;
-                    let page_count = provider.page_count().unwrap_or(0);
-                    Message::PdfLoaded { path, page_count }
-                }
-                Err(e) if e.to_string().to_ascii_lowercase().contains("password") => {
-                    Message::PdfPasswordRequired(path)
-                }
-                Err(e) => Message::PdfLoadFailed(e.to_string()),
-            },
-            None => Message::PdfLoadFailed("No file selected".to_string()),
+        |opt| match opt {
+            None => Message::NoOp,
+            Some(Ok((path, page_count))) => Message::PdfLoaded { path, page_count },
+            Some(Err((path, e))) if e.to_ascii_lowercase().contains("password") => {
+                Message::PdfPasswordRequired(path)
+            }
+            Some(Err((_, e))) => Message::PdfLoadFailed(e),
         },
     )
 }
@@ -257,6 +267,7 @@ pub fn export_markdown_cmd(
     markdown: String,
     document: pdf_agent_core::schema::document::Document,
     source_pdf: Option<PathBuf>,
+    pdf_password: Option<String>,
     default_filename: String,
 ) -> Command<Message> {
     Command::perform(
@@ -276,7 +287,10 @@ pub fn export_markdown_cmd(
                 if let (Some(pdf_path), Some(parent)) = (source_pdf, path.parent()) {
                     let parent_owned = parent.to_path_buf();
                     let _ = tokio::task::spawn_blocking(move || {
-                        if let Ok(provider) = pdf_agent_pdf::PdfProvider::open(&pdf_path) {
+                        if let Ok(provider) = pdf_agent_pdf::PdfProvider::open_with_password(
+                            &pdf_path,
+                            pdf_password.as_deref(),
+                        ) {
                             let _ = pdf_agent_pdf::export_document_images(
                                 &provider,
                                 &document,
@@ -305,6 +319,7 @@ pub fn export_html_cmd(
     document: pdf_agent_core::schema::document::Document,
     config: pdf_agent_core::config::PipelineConfig,
     source_pdf: Option<PathBuf>,
+    pdf_password: Option<String>,
     default_filename: String,
 ) -> Command<Message> {
     Command::perform(
@@ -332,7 +347,10 @@ pub fn export_html_cmd(
                 if let (Some(pdf_path), Some(parent)) = (source_pdf, path.parent()) {
                     let parent_owned = parent.to_path_buf();
                     let _ = tokio::task::spawn_blocking(move || {
-                        if let Ok(provider) = pdf_agent_pdf::PdfProvider::open(&pdf_path) {
+                        if let Ok(provider) = pdf_agent_pdf::PdfProvider::open_with_password(
+                            &pdf_path,
+                            pdf_password.as_deref(),
+                        ) {
                             let _ = pdf_agent_pdf::export_document_images(
                                 &provider,
                                 &document,

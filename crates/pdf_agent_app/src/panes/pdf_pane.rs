@@ -27,6 +27,31 @@ pub fn view<'a>(
             .align_items(iced::Alignment::Center)
             .width(Length::Fill)
             .into()
+    } else if let Some(handle) = cached_handle {
+        let img_width = if (zoom_level - 1.0).abs() < 0.01 {
+            Length::Fill
+        } else {
+            Length::Fixed((540.0 * zoom_level).clamp(240.0, 1600.0))
+        };
+        let image_widget = iced::widget::Image::new(handle.clone()).width(img_width);
+        let scroll_view = scrollable(image_widget)
+            .id(pdf_scroll_id())
+            .on_scroll(Message::PdfScrolled)
+            .height(Length::Fill);
+        if let Some(err) = image_error {
+            column![
+                text(format!("Notice: {}", err))
+                    .style(Color::from_rgb(1.0, 0.45, 0.35))
+                    .size(13),
+                Space::with_height(6),
+                scroll_view,
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+        } else {
+            scroll_view.into()
+        }
     } else if let Some(err) = image_error {
         column![
             Space::with_height(100),
@@ -37,18 +62,6 @@ pub fn view<'a>(
         .align_items(iced::Alignment::Center)
         .width(Length::Fill)
         .into()
-    } else if let Some(handle) = cached_handle {
-        let img_width = if (zoom_level - 1.0).abs() < 0.01 {
-            Length::Fill
-        } else {
-            Length::Fixed((540.0 * zoom_level).clamp(240.0, 1600.0))
-        };
-        let image_widget = iced::widget::Image::new(handle.clone()).width(img_width);
-        scrollable(image_widget)
-            .id(pdf_scroll_id())
-            .on_scroll(Message::PdfScrolled)
-            .height(Length::Fill)
-            .into()
     } else {
         column![Space::with_height(100), text("Page not rendered.").size(16)]
             .align_items(iced::Alignment::Center)
