@@ -25,6 +25,18 @@ struct Args {
     #[arg(long)]
     password: Option<String>,
 
+    /// Optional LLM/VLM provider for `--ocr-mode vlm` / `auto+vlm` (e.g. `ollama`, `openai`)
+    #[arg(long, default_value = "mock")]
+    llm_provider: String,
+
+    /// Optional LLM/VLM model name (e.g. `qwen2.5vl:7b` for local Ollama)
+    #[arg(long, default_value = "qwen2.5vl:7b")]
+    llm_model: String,
+
+    /// Optional LLM/VLM base URL (default: local Ollama `http://localhost:11434`)
+    #[arg(long, default_value = "http://localhost:11434")]
+    llm_base_url: String,
+
     #[arg(short, long, default_value_t = false)]
     verbose: bool,
 }
@@ -36,11 +48,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Loading PDF: {:?}", args.input);
     let provider = PdfProvider::open_with_password(&args.input, args.password.as_deref())?;
 
-    let config = PipelineConfig {
+    let mut config = PipelineConfig {
         ocr_mode: args.ocr_mode.clone(),
         output_format: args.format.clone(),
         ..Default::default()
     };
+    config.llm.provider = args.llm_provider.clone();
+    config.llm.model_name = args.llm_model.clone();
+    config.llm.base_url = args.llm_base_url.clone();
 
     let model_manager = std::sync::Arc::new(pdf_agent_inference::ModelManager::from_config(
         config.models.clone(),
@@ -148,6 +163,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pdf_agent_core::providers::traits::LayoutService::new(layout_predictor),
     );
     registry.register(layout_service);
+
+    let api_key = std::env::var("PDF_AGENT_LLM_API_KEY")
+        .or_else(|_| std::env::var("OPENAI_API_KEY"))
+        .unwrap_or_default();
+    let llm_service = pdf_agent_llm::create_llm_service(
+        &config.llm.provider,
+        api_key,
+        config.llm.base_url.clone(),
+        config.llm.model_name.clone(),
+    );
+    registry.register(std::sync::Arc::new(
+        pdf_agent_core::providers::traits::LlmServiceWrapper::new(llm_service),
+    ));
 
     let ctx = PipelineContext::new(config, registry);
 

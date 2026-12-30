@@ -146,33 +146,65 @@ pub fn normalize_to_nchw(img: &RgbImage, target_h: u32, target_w: u32) -> Array4
     array
 }
 
-/// Aspect-ratio-preserving preprocess for lightweight CTC OCR recognition models
-/// (matches official `PP-OCRv5_mobile_rec`: BGR order, `[1, 3, 48, W]`, normalized to `[-1, 1]`).
-pub fn normalize_ctc_line_nchw(img: &RgbImage, target_h: u32, max_w: u32) -> Array4<f32> {
+/// Computes the aspect-ratio-preserving target width of a text-line crop for CTC OCR.
+pub fn ctc_scaled_width(img: &RgbImage, target_h: u32, max_w: u32) -> u32 {
     let safe_h = target_h.max(8);
     let aspect = if img.height() > 0 {
         img.width() as f32 / img.height() as f32
     } else {
         1.0
     };
-    let scaled_w = ((safe_h as f32 * aspect).ceil() as u32).clamp(16, max_w.max(32));
-    // Pad width up to a multiple of 8 for conv/attention stride compatibility.
-    let padded_w = (scaled_w.div_ceil(8) * 8).min(max_w.max(32));
+    ((safe_h as f32 * aspect).ceil() as u32).clamp(16, max_w.max(32))
+}
 
-    let resized = resize_image(img, scaled_w.min(padded_w), safe_h);
-    let mut array = Array4::<f32>::zeros((1, 3, safe_h as usize, padded_w as usize));
+/// Aspect-ratio-preserving preprocess for lightweight CTC OCR recognition models
+/// (matches official `PP-OCRv5_mobile_rec`: BGR order, `[1, 3, 48, W]`, normalized to `[-1, 1]`).
+pub fn normalize_ctc_line_nchw(img: &RgbImage, target_h: u32, max_w: u32) -> Array4<f32> {
+    let (batch, _, _) = normalize_ctc_batch_nchw(&[img], target_h, max_w);
+    batch
+}
 
-    for y in 0..resized.height() {
-        for x in 0..resized.width() {
-            let pixel = resized.get_pixel(x, y);
-            // Official PP-OCRv5 RecResizeImg expects BGR channels in [-1, 1]
-            array[[0, 0, y as usize, x as usize]] = (pixel[2] as f32 / 255.0 - 0.5) / 0.5;
-            array[[0, 1, y as usize, x as usize]] = (pixel[1] as f32 / 255.0 - 0.5) / 0.5;
-            array[[0, 2, y as usize, x as usize]] = (pixel[0] as f32 / 255.0 - 0.5) / 0.5;
+/// Builds a right-zero-padded `[B, 3, target_h, batch_w]` tensor in BGR `[-1, 1]` space
+/// (matching PaddleOCR `RecResizeImg` batching semantics), returning `(tensor, per_crop_widths, batch_w)`.
+pub fn normalize_ctc_batch_nchw(
+    crops: &[&RgbImage],
+    target_h: u32,
+    max_w: u32,
+) -> (Array4<f32>, Vec<u32>, u32) {
+    let safe_h = target_h.max(8);
+    let cap_w = max_w.max(32);
+    if crops.is_empty() {
+        return (
+            Array4::<f32>::zeros((0, 3, safe_h as usize, 32)),
+            Vec::new(),
+            32,
+        );
+    }
+
+    let scaled_widths: Vec<u32> = crops
+        .iter()
+        .map(|img| ctc_scaled_width(img, safe_h, cap_w))
+        .collect();
+    let max_scaled = scaled_widths.iter().copied().max().unwrap_or(32);
+    // Pad batch width up to a multiple of 8 for conv/attention stride compatibility.
+    let batch_w = (max_scaled.div_ceil(8) * 8).min(cap_w);
+
+    let mut array = Array4::<f32>::zeros((crops.len(), 3, safe_h as usize, batch_w as usize));
+    for (b, (img, &sw)) in crops.iter().zip(scaled_widths.iter()).enumerate() {
+        let draw_w = sw.min(batch_w);
+        let resized = resize_image(img, draw_w, safe_h);
+        for y in 0..resized.height() {
+            for x in 0..resized.width() {
+                let pixel = resized.get_pixel(x, y);
+                // Official PP-OCRv5 RecResizeImg expects BGR channels in [-1, 1]
+                array[[b, 0, y as usize, x as usize]] = (pixel[2] as f32 / 255.0 - 0.5) / 0.5;
+                array[[b, 1, y as usize, x as usize]] = (pixel[1] as f32 / 255.0 - 0.5) / 0.5;
+                array[[b, 2, y as usize, x as usize]] = (pixel[0] as f32 / 255.0 - 0.5) / 0.5;
+            }
         }
     }
 
-    array
+    (array, scaled_widths, batch_w)
 }
 
 #[cfg(test)]
@@ -210,5 +242,22 @@ mod tests {
         assert_eq!(rec_tensor.shape()[1], 3);
         assert_eq!(rec_tensor.shape()[2], 48);
         assert!(rec_tensor.shape()[3] >= 208 && rec_tensor.shape()[3] <= 320);
+    }
+
+    #[test]
+    fn test_normalize_ctc_batch_nchw_padding_and_widths() {
+        let short = RgbImage::from_pixel(60, 24, image::Rgb([255, 255, 255]));
+        let wide = RgbImage::from_pixel(120, 24, image::Rgb([0, 0, 0]));
+        let (tensor, widths, batch_w) = normalize_ctc_batch_nchw(&[&short, &wide], 48, 640);
+        assert_eq!(tensor.shape(), &[2, 3, 48, batch_w as usize]);
+        assert_eq!(widths.len(), 2);
+        assert!(widths[0] < widths[1]);
+        assert_eq!(batch_w % 8, 0);
+        // Right-padded region of shorter crop must be exact 0.0 in [-1, 1] normalized space
+        let pad_x = (widths[0] + 4).min(batch_w - 1) as usize;
+        assert_eq!(tensor[[0, 0, 0, pad_x]], 0.0);
+        // Active region of white pixel maps to +1.0, black pixel maps to -1.0
+        assert!((tensor[[0, 0, 0, 0]] - 1.0).abs() < 1e-5);
+        assert!((tensor[[1, 0, 0, 0]] + 1.0).abs() < 1e-5);
     }
 }

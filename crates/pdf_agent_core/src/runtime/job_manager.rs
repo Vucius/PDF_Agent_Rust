@@ -49,30 +49,67 @@ impl JobManager {
         let tx_clone = tx.clone();
 
         tokio::spawn(async move {
+            let start_time = std::time::Instant::now();
             let _ = tx_clone.send(JobEvent::Started {
                 job_id: job_id_clone.clone(),
             });
 
             let blocking_job_id = job_id_clone.clone();
             let blocking_tx = tx_clone.clone();
+            let blocking_converter = converter_clone.clone();
+            let blocking_provider = provider.clone();
+            let blocking_ctx = ctx.clone();
+            let blocking_cancel = cancel_token.clone();
+
             let result = tokio::task::spawn_blocking(move || {
-                converter_clone.convert_sync(
+                blocking_converter.convert_sync(
                     &blocking_job_id,
-                    &*provider,
-                    &ctx,
-                    &cancel_token,
+                    &*blocking_provider,
+                    &blocking_ctx,
+                    &blocking_cancel,
                     Some(blocking_tx),
                 )
             })
             .await;
 
             match result {
-                Ok(Ok((markdown, document))) => {
-                    let _ = tx_clone.send(JobEvent::Finished {
-                        job_id: job_id_clone.clone(),
-                        markdown,
-                        document,
-                    });
+                Ok(Ok((mut markdown, mut document))) => {
+                    match converter_clone
+                        .refine_with_vlm(
+                            &job_id_clone,
+                            &*provider,
+                            &ctx,
+                            &cancel_token,
+                            Some(tx_clone.clone()),
+                            &mut document,
+                            start_time,
+                        )
+                        .await
+                    {
+                        Ok(true) => {
+                            if let Ok(re_rendered) = converter_clone.render_output(&document, &ctx) {
+                                markdown = re_rendered;
+                            }
+                            let _ = tx_clone.send(JobEvent::Finished {
+                                job_id: job_id_clone.clone(),
+                                markdown,
+                                document,
+                            });
+                        }
+                        Ok(false) => {
+                            let _ = tx_clone.send(JobEvent::Finished {
+                                job_id: job_id_clone.clone(),
+                                markdown,
+                                document,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx_clone.send(JobEvent::Failed {
+                                job_id: job_id_clone.clone(),
+                                error: e.to_string(),
+                            });
+                        }
+                    }
                 }
                 Ok(Err(e)) => {
                     let _ = tx_clone.send(JobEvent::Failed {

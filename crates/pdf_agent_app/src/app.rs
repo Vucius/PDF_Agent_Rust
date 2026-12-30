@@ -178,6 +178,9 @@ impl Application for App {
                 self.preview.settings_status.as_deref(),
                 self.preview.is_downloading_models,
                 self.preview.model_download_status.as_deref(),
+                self.preview.is_probing_ollama,
+                &self.preview.ollama_models,
+                self.preview.ollama_status.as_deref(),
                 &self.recent_history,
             ),
         };

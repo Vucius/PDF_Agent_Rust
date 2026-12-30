@@ -71,7 +71,7 @@ impl OcrBuilder {
         Self::map_lines_to_region(ocr_lines, crop_img.width, crop_img.height, clamped_region)
     }
 
-    fn map_lines_to_region(
+    pub(crate) fn map_lines_to_region(
         mut lines: Vec<Line>,
         img_w: u32,
         img_h: u32,

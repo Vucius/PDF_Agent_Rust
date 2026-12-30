@@ -7,6 +7,7 @@ pub mod request;
 pub mod response;
 
 pub use service::MockLlmService;
+pub use providers::ollama::list_ollama_models;
 pub use providers::{OpenAiLlmService, GeminiLlmService, AnthropicLlmService, OllamaLlmService};
 pub use rate_limit::TokenBucket;
 pub use retry::{RetryConfig, with_retry, is_retryable_status};

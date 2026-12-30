@@ -8,6 +8,18 @@ use pdf_agent_core::schema::document::Document;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// Probes a local or remote Ollama server (`GET /api/tags`) for installed models.
+pub fn detect_ollama_models_cmd(base_url: String) -> Command<Message> {
+    Command::perform(
+        async move {
+            pdf_agent_llm::list_ollama_models(&base_url)
+                .await
+                .map_err(|e| e.to_string())
+        },
+        Message::OllamaModelsDetected,
+    )
+}
+
 pub fn submit_feedback_cmd(
     file_path: Option<PathBuf>,
     pdf_password: Option<String>,

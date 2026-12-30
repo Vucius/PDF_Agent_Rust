@@ -209,6 +209,13 @@ pub trait DocumentProvider: Send + Sync {
             ))
         })
     }
+
+    /// Renders `page_index` at `dpi` and encodes it directly as PNG bytes (for multimodal VLM input).
+    fn render_page_png(&self, _page_index: usize, _dpi: u32) -> Result<Vec<u8>> {
+        Err(crate::error::Error::Pdf(
+            "PNG page encoding is not implemented by this DocumentProvider".to_string(),
+        ))
+    }
 }
 
 use crate::schema::block::Block;
@@ -216,6 +223,15 @@ use std::sync::Arc;
 
 pub trait OcrProvider: Send + Sync {
     fn recognize_text(&self, page_image: &[u8], width: u32, height: u32) -> Result<Vec<Line>>;
+
+    /// Batch OCR across multiple page/region images so ONNX implementations can keep
+    /// detection & recognition sessions hot across a chunk of pages and batch text lines.
+    fn recognize_regions_batch(&self, regions: &[(&[u8], u32, u32)]) -> Result<Vec<Vec<Line>>> {
+        regions
+            .iter()
+            .map(|(img, w, h)| self.recognize_text(img, *w, *h))
+            .collect()
+    }
 }
 
 pub struct OcrService {
@@ -228,6 +244,12 @@ impl OcrService {
     }
     pub fn recognize_text(&self, page_image: &[u8], width: u32, height: u32) -> Result<Vec<Line>> {
         self.provider.recognize_text(page_image, width, height)
+    }
+    pub fn recognize_regions_batch(
+        &self,
+        regions: &[(&[u8], u32, u32)],
+    ) -> Result<Vec<Vec<Line>>> {
+        self.provider.recognize_regions_batch(regions)
     }
 }
 

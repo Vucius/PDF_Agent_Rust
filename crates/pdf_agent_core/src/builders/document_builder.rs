@@ -8,9 +8,16 @@ use crate::context::pipeline_context::PipelineContext;
 use crate::error::{Error, Result};
 use crate::pipeline::cancel_token::CancelToken;
 use crate::pipeline::stage::PipelineStage;
-use crate::providers::traits::DocumentProvider;
+use crate::providers::traits::{DocumentProvider, OcrService, PageImage};
+use crate::schema::bbox::BBox;
+use crate::schema::block::Block;
 use crate::schema::document::Document;
+use crate::schema::line::Line;
 use crate::schema::page::Page;
+
+/// Bounded page chunk size for stage-first execution: keeps peak RAM bounded while
+/// eliminating per-page ONNX session load/unload thrashing across multi-page PDFs.
+const STAGE_CHUNK_SIZE: usize = 8;
 
 pub trait DocumentBuilder {
     fn build(&self, provider: &dyn DocumentProvider, ctx: &PipelineContext) -> Result<Document>;
@@ -18,9 +25,27 @@ pub trait DocumentBuilder {
 
 pub struct TextDocumentBuilder;
 
+struct PendingPage {
+    page_idx: usize,
+    width: f64,
+    height: f64,
+    layout_blocks: Vec<Block>,
+    lines: Vec<Line>,
+    need_full_ocr: bool,
+    regional_boxes: Vec<BBox>,
+}
+
+struct OcrTask {
+    chunk_pos: usize,
+    is_full_page: bool,
+    target_box: Option<BBox>,
+    image: PageImage,
+    region_pts: BBox,
+}
+
 impl TextDocumentBuilder {
-    /// Builds the `Document` AST while emitting real per-page stage progress
-    /// and honoring cooperative cancellation between pages.
+    /// Builds the `Document` AST using chunked stage-first execution (Layout -> Batched OCR -> AST)
+    /// while emitting real per-page stage progress and honoring cooperative cancellation.
     pub fn build_with_progress<F>(
         &self,
         provider: &dyn DocumentProvider,
@@ -35,93 +60,171 @@ impl TextDocumentBuilder {
         let page_range = PageRange::parse(&ctx.config.page_range_spec);
         let ocr_mode = ctx.config.ocr_mode.trim().to_ascii_lowercase();
         let low_conf_thresh = ctx.config.models.low_confidence_threshold;
+        let dpi_ocr = ctx.config.models.dpi_ocr.max(96);
 
-        let mut pages = Vec::with_capacity(page_count);
+        let selected_pages: Vec<usize> = (0..page_count)
+            .filter(|&idx| page_range.includes(idx, page_count))
+            .collect();
+
+        let mut pages = Vec::with_capacity(selected_pages.len());
 
         let layout_builder = LayoutBuilder;
         let line_builder = LineBuilder;
-        let ocr_builder = OcrBuilder;
         let structure_builder = StructureBuilder;
+        let ocr_service = ctx.registry.get::<OcrService>();
 
-        for page_idx in 0..page_count {
+        for chunk in selected_pages.chunks(STAGE_CHUNK_SIZE) {
             if cancel_token.is_some_and(|t| t.is_cancelled()) {
                 return Err(Error::Cancelled);
             }
-            if !page_range.includes(page_idx, page_count) {
-                continue;
+
+            // Stage 1: Native extraction + Layout analysis across the chunk (keeps layout session hot)
+            let mut pending_pages: Vec<PendingPage> = Vec::with_capacity(chunk.len());
+            for &page_idx in chunk {
+                if cancel_token.is_some_and(|t| t.is_cancelled()) {
+                    return Err(Error::Cancelled);
+                }
+
+                let display_page = page_idx + 1;
+                on_progress(PipelineStage::LayoutAnalysis, display_page);
+                let (width, height) = provider.page_size(page_idx)?;
+
+                let layout_blocks = if ocr_mode == "vlm" {
+                    Vec::new()
+                } else {
+                    layout_builder.build_layout(provider, ctx, page_idx)
+                };
+
+                let (native_lines, need_full_ocr, regional_boxes) = match ocr_mode.as_str() {
+                    "never" => (provider.extract_native_text(page_idx)?, false, Vec::new()),
+                    "vlm" => (Vec::new(), false, Vec::new()),
+                    "always" => (Vec::new(), true, Vec::new()),
+                    _ => {
+                        let native = provider.extract_native_text(page_idx)?;
+                        let report = QualityChecker::assess_page(&native, &layout_blocks);
+                        if report.degrade_full_page {
+                            (native, true, Vec::new())
+                        } else if !report.uncovered_block_indices.is_empty() {
+                            let boxes = report
+                                .uncovered_block_indices
+                                .iter()
+                                .filter_map(|&idx| layout_blocks.get(idx).map(|b| b.bbox))
+                                .collect();
+                            (native, false, boxes)
+                        } else {
+                            (native, false, Vec::new())
+                        }
+                    }
+                };
+
+                pending_pages.push(PendingPage {
+                    page_idx,
+                    width,
+                    height,
+                    layout_blocks,
+                    lines: native_lines,
+                    need_full_ocr,
+                    regional_boxes,
+                });
             }
 
-            let display_page = page_idx + 1;
-            on_progress(PipelineStage::LayoutAnalysis, display_page);
-            let (width, height) = provider.page_size(page_idx)?;
-
-            // 1. Detect page layout at 96 DPI (normalized to PDF page point coordinates)
-            let layout_blocks = layout_builder.build_layout(provider, ctx, page_idx);
-
-            // 2. Two-phase hybrid text extraction respecting `ocr_mode` ("never" | "always" | "auto")
-            let mut lines = match ocr_mode.as_str() {
-                "never" => provider.extract_native_text(page_idx)?,
-                "always" => {
-                    on_progress(PipelineStage::Ocr, display_page);
-                    let ocr_lines = ocr_builder.build_ocr_lines(provider, ctx, page_idx);
-                    if ocr_lines.is_empty() {
-                        provider.extract_native_text(page_idx)?
-                    } else {
-                        ocr_lines
+            // Stage 2: Collect and batch-run OCR for all full-page / regional targets in this chunk
+            if let Some(ref ocr_svc) = ocr_service {
+                let mut ocr_tasks: Vec<OcrTask> = Vec::new();
+                for (chunk_pos, p) in pending_pages.iter().enumerate() {
+                    if cancel_token.is_some_and(|t| t.is_cancelled()) {
+                        return Err(Error::Cancelled);
                     }
-                }
-                _ => {
-                    let native_lines = provider.extract_native_text(page_idx)?;
-                    let report = QualityChecker::assess_page(&native_lines, &layout_blocks);
-
-                    if report.degrade_full_page {
-                        on_progress(PipelineStage::Ocr, display_page);
-                        let ocr_lines = ocr_builder.build_ocr_lines(provider, ctx, page_idx);
-                        if ocr_lines.is_empty() {
-                            native_lines
-                        } else {
-                            ocr_lines
+                    if p.need_full_ocr {
+                        on_progress(PipelineStage::Ocr, p.page_idx + 1);
+                        if let Ok(img) = provider.render_page(p.page_idx, dpi_ocr) {
+                            if img.width > 0 && img.height > 0 {
+                                ocr_tasks.push(OcrTask {
+                                    chunk_pos,
+                                    is_full_page: true,
+                                    target_box: None,
+                                    image: img,
+                                    region_pts: BBox::new(0.0, 0.0, p.width, p.height),
+                                });
+                            }
                         }
-                    } else if !report.uncovered_block_indices.is_empty() {
-                        on_progress(PipelineStage::Ocr, display_page);
-                        let mut merged_lines = native_lines;
-                        for &b_idx in &report.uncovered_block_indices {
-                            if let Some(target_block) = layout_blocks.get(b_idx) {
-                                let region_ocr = ocr_builder.build_region_ocr_lines(
-                                    provider,
-                                    ctx,
-                                    page_idx,
-                                    target_block.bbox,
-                                );
-                                if !region_ocr.is_empty() {
-                                    merged_lines.retain(|l| {
-                                        !(QualityChecker::line_belongs_to_box(
-                                            &l.bbox,
-                                            &target_block.bbox,
-                                        ) && QualityChecker::is_line_garbled(l))
+                    } else if !p.regional_boxes.is_empty() {
+                        on_progress(PipelineStage::Ocr, p.page_idx + 1);
+                        for &rbox in &p.regional_boxes {
+                            if let Ok((crop_img, clamped_region)) =
+                                provider.render_region(p.page_idx, rbox, dpi_ocr, 4.0)
+                            {
+                                if crop_img.width > 0 && crop_img.height > 0 {
+                                    ocr_tasks.push(OcrTask {
+                                        chunk_pos,
+                                        is_full_page: false,
+                                        target_box: Some(rbox),
+                                        image: crop_img,
+                                        region_pts: clamped_region,
                                     });
-                                    merged_lines.extend(region_ocr);
                                 }
                             }
                         }
-                        merged_lines
-                    } else {
-                        native_lines
                     }
                 }
-            };
 
-            lines = line_builder.group_lines(lines);
+                if !ocr_tasks.is_empty() {
+                    if cancel_token.is_some_and(|t| t.is_cancelled()) {
+                        return Err(Error::Cancelled);
+                    }
+                    let inputs: Vec<(&[u8], u32, u32)> = ocr_tasks
+                        .iter()
+                        .map(|t| (t.image.bytes.as_slice(), t.image.width, t.image.height))
+                        .collect();
 
-            // 3. Assemble structured Document AST with confidence propagation
-            let blocks = structure_builder.build_structure_with_threshold(
-                page_idx,
-                layout_blocks,
-                lines,
-                low_conf_thresh,
-            );
+                    if let Ok(batch_results) = ocr_svc.recognize_regions_batch(&inputs) {
+                        for (task, raw_lines) in ocr_tasks.into_iter().zip(batch_results) {
+                            let mapped = OcrBuilder::map_lines_to_region(
+                                raw_lines,
+                                task.image.width,
+                                task.image.height,
+                                task.region_pts,
+                            );
+                            if let Some(page_slot) = pending_pages.get_mut(task.chunk_pos) {
+                                if task.is_full_page {
+                                    if !mapped.is_empty() {
+                                        page_slot.lines = mapped;
+                                    } else if ocr_mode == "always" {
+                                        page_slot.lines =
+                                            provider.extract_native_text(page_slot.page_idx)?;
+                                    }
+                                } else if !mapped.is_empty() {
+                                    if let Some(tbox) = task.target_box {
+                                        page_slot.lines.retain(|l| {
+                                            !(QualityChecker::line_belongs_to_box(&l.bbox, &tbox)
+                                                && QualityChecker::is_line_garbled(l))
+                                        });
+                                    }
+                                    page_slot.lines.extend(mapped);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if ocr_mode == "always" {
+                for p in &mut pending_pages {
+                    if p.lines.is_empty() {
+                        p.lines = provider.extract_native_text(p.page_idx)?;
+                    }
+                }
+            }
 
-            pages.push(Page::new(page_idx, width, height, blocks));
+            // Stage 3: Group lines and assemble structured blocks for each page in the chunk
+            for p in pending_pages {
+                let grouped = line_builder.group_lines(p.lines);
+                let blocks = structure_builder.build_structure_with_threshold(
+                    p.page_idx,
+                    p.layout_blocks,
+                    grouped,
+                    low_conf_thresh,
+                );
+                pages.push(Page::new(p.page_idx, p.width, p.height, blocks));
+            }
         }
 
         Ok(Document::new("extracted_document".to_string(), pages))

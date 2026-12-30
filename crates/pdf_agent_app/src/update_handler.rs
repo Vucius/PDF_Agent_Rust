@@ -766,6 +766,18 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                 .get_api_key(&prov)
                 .unwrap_or_default();
             app.preview.settings_status = None;
+            if prov.eq_ignore_ascii_case("ollama") {
+                if app.config.llm.model_name.trim().is_empty()
+                    || app.config.llm.model_name == "gpt-4o-mini"
+                {
+                    app.config.llm.model_name = "qwen2.5vl:7b".to_string();
+                }
+                app.preview.is_probing_ollama = true;
+                app.preview.ollama_status = Some("Probing local Ollama server...".to_string());
+                return crate::commands::llm_commands::detect_ollama_models_cmd(
+                    app.config.llm.base_url.clone(),
+                );
+            }
             Command::none()
         }
 
@@ -791,6 +803,50 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
             if let Ok(l) = lim.parse::<i64>() {
                 app.config.llm.daily_limit = l;
             }
+            app.preview.settings_status = None;
+            Command::none()
+        }
+
+        Message::DetectOllamaModelsClicked => {
+            if app.preview.is_probing_ollama {
+                return Command::none();
+            }
+            app.preview.is_probing_ollama = true;
+            app.preview.ollama_status = Some("Probing local Ollama server...".to_string());
+            crate::commands::llm_commands::detect_ollama_models_cmd(app.config.llm.base_url.clone())
+        }
+
+        Message::OllamaModelsDetected(result) => {
+            app.preview.is_probing_ollama = false;
+            match result {
+                Ok(models) => {
+                    let count = models.len();
+                    if count == 0 {
+                        app.preview.ollama_status = Some(
+                            "Connected to Ollama, but no models installed yet (run `ollama pull qwen2.5vl:7b`)."
+                                .to_string(),
+                        );
+                    } else {
+                        app.preview.ollama_status =
+                            Some(format!("Connected: {} local model(s) ready.", count));
+                        if !models.iter().any(|m| m == &app.config.llm.model_name) {
+                            if let Some(first) = models.first() {
+                                app.config.llm.model_name = first.clone();
+                            }
+                        }
+                    }
+                    app.preview.ollama_models = models;
+                }
+                Err(err) => {
+                    app.preview.ollama_models.clear();
+                    app.preview.ollama_status = Some(format!("Ollama connection failed: {}", err));
+                }
+            }
+            Command::none()
+        }
+
+        Message::SelectOllamaModel(model_name) => {
+            app.config.llm.model_name = model_name;
             app.preview.settings_status = None;
             Command::none()
         }

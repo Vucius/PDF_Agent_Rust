@@ -2,7 +2,7 @@ use crate::error::{InferenceError, Result};
 use ort::session::Session;
 use pdf_agent_core::config::ModelConfig;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub struct ModelManager {
     config: ModelConfig,
@@ -10,7 +10,7 @@ pub struct ModelManager {
     layout_session: Mutex<Option<(Session, PathBuf)>>,
     detection_session: Mutex<Option<(Session, PathBuf)>>,
     recognition_session: Mutex<Option<(Session, PathBuf)>>,
-    ocr_dictionary: Mutex<Option<Vec<String>>>,
+    ocr_dictionary: Mutex<Option<Arc<Vec<String>>>>,
 }
 
 impl ModelManager {
@@ -89,15 +89,15 @@ impl ModelManager {
         Ok(lock)
     }
 
-    /// Lazily loads the CTC character dictionary (`ppocr_keys.txt`) if available on disk.
-    /// Returns an empty list if no dictionary file exists (caller falls back to printable ASCII).
-    pub fn get_ocr_dictionary(&self) -> Vec<String> {
+    /// Lazily loads the CTC character dictionary (`ppocr_keys.txt`) into an `Arc` so every
+    /// OCR recognition call shares it with zero cloning overhead.
+    pub fn get_ocr_dictionary(&self) -> Arc<Vec<String>> {
         let mut lock = self
             .ocr_dictionary
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if let Some(ref dict) = *lock {
-            return dict.clone();
+            return Arc::clone(dict);
         }
 
         let mut loaded = Vec::new();
@@ -112,8 +112,9 @@ impl ModelManager {
                 }
             }
         }
-        *lock = Some(loaded.clone());
-        loaded
+        let arc = Arc::new(loaded);
+        *lock = Some(Arc::clone(&arc));
+        arc
     }
 
     /// Drops both detection and recognition ONNX sessions after an OCR pass

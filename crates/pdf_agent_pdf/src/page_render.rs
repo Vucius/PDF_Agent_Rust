@@ -1,5 +1,5 @@
 use crate::error::{Error, Result};
-use crate::pdfium_backend::get_pdfium;
+use crate::pdfium_backend::pdfium_render_page;
 use pdf_agent_core::providers::traits::PageImage;
 use pdfium_render::prelude::*;
 use std::path::Path;
@@ -18,27 +18,12 @@ pub fn render_pdf_page_with_password<P: AsRef<Path>>(
     dpi: u32,
     password: Option<&str>,
 ) -> Result<PageImage> {
-    let pdfium = get_pdfium().map_err(Error::Processing)?;
+    pdfium_render_page(file_path.as_ref(), page_index, dpi, password)
+}
 
-    let path_str = file_path.as_ref().to_str().ok_or_else(|| {
-        Error::Processing("Invalid path character encoding".to_string())
-    })?;
-
-    let document = pdfium
-        .load_pdf_from_file(path_str, password)
-        .map_err(|e| Error::Processing(format!("PDFium load error: {:?}", e)))?;
-
-    let pages = document.pages();
-    if page_index >= pages.len() as usize {
-        return Err(Error::PageOutOfBounds(page_index));
-    }
-
-    let page = pages
-        .get(page_index as u16)
-        .map_err(|e| Error::Processing(format!("Failed to get page: {:?}", e)))?;
-
-    // Compute target width based on DPI
-    // PDF coordinates are in points (1/72 of an inch)
+/// Renders an already-opened PDFium page without re-opening the PDF file.
+pub(crate) fn render_pdfium_page(page: &PdfPage<'_>, dpi: u32) -> Result<PageImage> {
+    // Compute target width based on DPI (PDF coordinates are in 1/72 inch points)
     let width_pts = page.width().value;
     let target_width = ((width_pts as f64 * dpi as f64) / 72.0) as u16;
 

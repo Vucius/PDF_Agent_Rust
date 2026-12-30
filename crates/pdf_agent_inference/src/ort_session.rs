@@ -38,11 +38,17 @@ pub fn create_session_with_opt(model_path: &Path, basic_opt: bool) -> Result<Ses
     }
 
     let env = global_environment()?;
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get().min(2))
-        .unwrap_or(2);
+    let threads = std::env::var("PDF_AGENT_ORT_THREADS")
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get().clamp(2, 6))
+                .unwrap_or(4)
+        });
     let opt_level = if basic_opt {
-        GraphOptimizationLevel::Level1
+        GraphOptimizationLevel::Level2
     } else {
         GraphOptimizationLevel::Disable
     };
@@ -58,9 +64,13 @@ pub fn create_session_with_opt(model_path: &Path, basic_opt: bool) -> Result<Ses
         .with_intra_threads(threads)
         .map_err(|e| InferenceError::OrtError(format!("{:?}", e)))?
         .with_inter_threads(1)
-        .map_err(|e| InferenceError::OrtError(format!("{:?}", e)))?
-        .with_config_entry("session.disable_prepacking", "1")
         .map_err(|e| InferenceError::OrtError(format!("{:?}", e)))?;
+
+    if !basic_opt {
+        builder = builder
+            .with_config_entry("session.disable_prepacking", "1")
+            .map_err(|e| InferenceError::OrtError(format!("{:?}", e)))?;
+    }
 
     builder
         .commit_from_file(model_path)

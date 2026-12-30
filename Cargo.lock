@@ -3674,6 +3674,7 @@ dependencies = [
  "clap",
  "pdf_agent_core",
  "pdf_agent_inference",
+ "pdf_agent_llm",
  "pdf_agent_pdf",
  "tokio",
 ]

@@ -1,7 +1,7 @@
 use crate::error::{Error, Result};
 use crate::native_text::NativeTextExtractor;
 use crate::page_cache::PageCache;
-use crate::pdfium_backend::get_pdfium;
+use crate::pdfium_backend::pdfium_load_page_sizes;
 use lopdf::{Document as LopdfDoc, Object, ObjectId};
 use pdf_agent_core::providers::traits::{DocumentProvider, PageImage};
 use pdf_agent_core::schema::line::Line;
@@ -21,9 +21,9 @@ impl PdfProvider {
         Self::open_with_password(path, None)
     }
 
-    /// Opens a PDF with an optional decryption password. Uses PDFium C++ natively when available
-    /// (supporting RC4/AES-128/AES-256 encrypted PDFs), and keeps `lopdf` as a fallback when
-    /// PDFium is unavailable on the host.
+    /// Opens a PDF with an optional decryption password. Uses PDFium C++ natively via the
+    /// thread-safe persistent document worker when available (supporting RC4/AES-128/AES-256
+    /// encrypted PDFs), and keeps `lopdf` as a fallback when PDFium is unavailable on the host.
     pub fn open_with_password<P: AsRef<Path>>(path: P, password: Option<&str>) -> Result<Self> {
         let file_path = path.as_ref().to_path_buf();
         let cleaned_pw = password
@@ -33,32 +33,27 @@ impl PdfProvider {
         let mut pdfium_page_sizes = Vec::new();
         let mut pdfium_error: Option<String> = None;
 
-        if let Ok(pdfium) = get_pdfium() {
-            if let Some(path_str) = file_path.to_str() {
-                match pdfium.load_pdf_from_file(path_str, cleaned_pw.as_deref()) {
-                    Ok(pdoc) => {
-                        let pages = pdoc.pages();
-                        for idx in 0..pages.len() {
-                            if let Ok(p) = pages.get(idx) {
-                                pdfium_page_sizes
-                                    .push((p.width().value as f64, p.height().value as f64));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        let msg = format!("{:?}", e);
-                        if msg.to_ascii_lowercase().contains("password") {
-                            return Err(Error::Processing(
-                                "PDF is password-protected or password is incorrect.".to_string(),
-                            ));
-                        }
-                        pdfium_error = Some(msg);
-                    }
+        match pdfium_load_page_sizes(&file_path, cleaned_pw.as_deref()) {
+            Ok(sizes) => {
+                pdfium_page_sizes = sizes;
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.to_ascii_lowercase().contains("password") {
+                    return Err(Error::Processing(
+                        "PDF is password-protected or password is incorrect.".to_string(),
+                    ));
                 }
+                pdfium_error = Some(msg);
             }
         }
 
-        let lopdf_doc = LopdfDoc::load(&file_path).ok();
+        // Only load lopdf fallback when PDFium is unavailable (avoids redundant disk parse!)
+        let lopdf_doc = if pdfium_page_sizes.is_empty() {
+            LopdfDoc::load(&file_path).ok()
+        } else {
+            None
+        };
         if pdfium_page_sizes.is_empty() && lopdf_doc.is_none() {
             return Err(Error::Processing(pdfium_error.unwrap_or_else(|| {
                 format!("Failed to open PDF file: {}", file_path.display())
@@ -195,6 +190,12 @@ impl DocumentProvider for PdfProvider {
         }
 
         Ok(rendered)
+    }
+
+    fn render_page_png(&self, page_index: usize, dpi: u32) -> pdf_agent_core::Result<Vec<u8>> {
+        let img = self.render_page(page_index, dpi)?;
+        crate::page_image::encode_page_image_png(&img)
+            .map_err(|e| pdf_agent_core::error::Error::Pdf(e.to_string()))
     }
 
     fn extract_native_text(&self, page_index: usize) -> pdf_agent_core::Result<Vec<Line>> {

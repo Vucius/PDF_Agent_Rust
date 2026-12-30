@@ -1,12 +1,12 @@
 use crate::error::Result;
-use crate::pdfium_backend::get_pdfium;
+use crate::pdfium_backend::pdfium_extract_native_text;
 use lopdf::content::Content;
 use lopdf::{Document as LopdfDoc, Object};
 use pdf_agent_core::schema::bbox::BBox;
 use pdf_agent_core::schema::char::Char;
 use pdf_agent_core::schema::line::Line;
 use pdf_agent_core::schema::span::Span;
-use pdfium_render::prelude::PdfFontWeight;
+use pdfium_render::prelude::{PdfFontWeight, PdfPage};
 use std::path::Path;
 
 pub struct NativeTextExtractor;
@@ -23,22 +23,11 @@ impl NativeTextExtractor {
         page_index: usize,
         password: Option<&str>,
     ) -> Result<Vec<Line>> {
-        let pdfium = get_pdfium().map_err(crate::error::Error::Processing)?;
-        let path_str = file_path.to_str().ok_or_else(|| {
-            crate::error::Error::Processing("Invalid PDF file path encoding".to_string())
-        })?;
-        let doc = pdfium
-            .load_pdf_from_file(path_str, password)
-            .map_err(|e| crate::error::Error::Processing(format!("PDFium load error: {:?}", e)))?;
+        pdfium_extract_native_text(file_path, page_index, password)
+    }
 
-        let pages = doc.pages();
-        if page_index >= pages.len() as usize {
-            return Err(crate::error::Error::PageOutOfBounds(page_index));
-        }
-
-        let page = pages
-            .get(page_index as u16)
-            .map_err(|e| crate::error::Error::Processing(format!("PDFium page error: {:?}", e)))?;
+    /// Extracts native text lines from an already-opened PDFium page handle.
+    pub(crate) fn extract_lines_from_pdfium_page(page: &PdfPage<'_>) -> Result<Vec<Line>> {
         let page_w = page.width().value as f64;
         let page_h = page.height().value as f64;
 
