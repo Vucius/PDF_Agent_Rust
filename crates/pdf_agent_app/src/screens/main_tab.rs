@@ -122,7 +122,11 @@ pub fn view<'a>(
         MainState::Converting {
             file_path,
             progress,
-        } => components::progress_view::view(file_path, progress),
+        } => {
+            let smoothed = preview.progress_tween.value_at(preview.anim_now);
+            let pulse = preview.conversion_pulse_phase();
+            components::progress_view::view(file_path, progress, smoothed, pulse)
+        }
 
         MainState::Converted {
             markdown, document, ..
@@ -198,7 +202,12 @@ pub fn view<'a>(
 
     let is_pdf_loaded = !matches!(
         state,
-        MainState::Empty | MainState::Converting { .. } | MainState::Failed { file_path: None, .. }
+        MainState::Empty
+            | MainState::Converting { .. }
+            | MainState::Failed {
+                file_path: None,
+                ..
+            }
     ) && locked_pdf_path.is_none();
     let is_converting = matches!(state, MainState::Converting { .. });
     let is_converted = matches!(state, MainState::Converted { .. });
@@ -209,11 +218,8 @@ pub fn view<'a>(
         is_converted,
         preview.is_batch_running,
     );
-    let feedback = components::feedback_box::view(
-        feedback_input,
-        selected_block_id,
-        preview.is_patching,
-    );
+    let feedback =
+        components::feedback_box::view(feedback_input, selected_block_id, preview.is_patching);
 
     // Status bar at the very bottom (ui-interaction-spec §2.4)
     let estimated_tokens = if let MainState::Converted { document, .. } = state {

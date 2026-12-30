@@ -191,7 +191,9 @@ impl Application for App {
     fn subscription(&self) -> Subscription<Self::Message> {
         let rx_mutex = self.event_receiver.clone();
         let job_sub =
-            Subscription::from_recipe(crate::subscriptions::job_events::JobEventsRecipe { rx_mutex });
+            Subscription::from_recipe(crate::subscriptions::job_events::JobEventsRecipe {
+                rx_mutex,
+            });
         let events_sub = iced::event::listen_with(|event, status| match event {
             iced::Event::Window(_, iced::window::Event::FileDropped(path)) => {
                 Some(Message::FileDropped(path))
@@ -199,26 +201,35 @@ impl Application for App {
             iced::Event::Window(_, iced::window::Event::Resized { width, height }) => {
                 Some(Message::WindowResized(width, height))
             }
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                key, modifiers, ..
-            }) if status == iced::event::Status::Ignored && modifiers.command() => match key.as_ref()
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. })
+                if status == iced::event::Status::Ignored && modifiers.command() =>
             {
-                iced::keyboard::Key::Character("o") => Some(Message::OpenFileClicked),
-                iced::keyboard::Key::Character("s") => Some(Message::ExportMarkdownClicked),
-                iced::keyboard::Key::Character("z") if modifiers.shift() => {
-                    Some(Message::RedoClicked)
+                match key.as_ref() {
+                    iced::keyboard::Key::Character("o") => Some(Message::OpenFileClicked),
+                    iced::keyboard::Key::Character("s") => Some(Message::ExportMarkdownClicked),
+                    iced::keyboard::Key::Character("z") if modifiers.shift() => {
+                        Some(Message::RedoClicked)
+                    }
+                    iced::keyboard::Key::Character("z") => Some(Message::UndoClicked),
+                    iced::keyboard::Key::Character("y") => Some(Message::RedoClicked),
+                    iced::keyboard::Key::Character("=") | iced::keyboard::Key::Character("+") => {
+                        Some(Message::ZoomInClicked)
+                    }
+                    iced::keyboard::Key::Character("-") => Some(Message::ZoomOutClicked),
+                    iced::keyboard::Key::Character("0") => Some(Message::ZoomResetClicked),
+                    _ => None,
                 }
-                iced::keyboard::Key::Character("z") => Some(Message::UndoClicked),
-                iced::keyboard::Key::Character("y") => Some(Message::RedoClicked),
-                iced::keyboard::Key::Character("=") | iced::keyboard::Key::Character("+") => {
-                    Some(Message::ZoomInClicked)
-                }
-                iced::keyboard::Key::Character("-") => Some(Message::ZoomOutClicked),
-                iced::keyboard::Key::Character("0") => Some(Message::ZoomResetClicked),
-                _ => None,
-            },
+            }
             _ => None,
         });
-        Subscription::batch(vec![job_sub, events_sub])
+        let mut subs = vec![job_sub, events_sub];
+        let is_converting = matches!(self.main_state, MainState::Converting { .. });
+        if self.preview.has_active_animations(is_converting) {
+            subs.push(
+                iced::time::every(std::time::Duration::from_millis(33))
+                    .map(|_| Message::AnimationTick(std::time::Instant::now())),
+            );
+        }
+        Subscription::batch(subs)
     }
 }

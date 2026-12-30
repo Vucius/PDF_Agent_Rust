@@ -1,14 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-mod message;
-mod screens;
-mod state;
-mod theme;
 mod commands;
 mod components;
+mod easing;
+mod message;
 mod panes;
+mod screens;
+mod state;
 mod subscriptions;
+mod theme;
 mod update_handler;
 
 use app::App;

@@ -3,12 +3,18 @@ use crate::commands::settings_commands::{
     load_history_document, load_recent_history, persist_conversion_job, save_settings_cmd,
     save_window_size, RuntimeReadiness,
 };
+use crate::components::progress_view::stage_target_progress;
+use crate::easing::CubicBezier;
 use crate::message::{Message, Route};
 use crate::state::preview_state::{markdown_scroll_id, pdf_scroll_id};
 use crate::state::MainState;
 use iced::widget::scrollable::{self, RelativeOffset};
 use iced::widget::text_editor;
 use iced::Command;
+use std::time::{Duration, Instant};
+
+const ZOOM_TWEEN_DURATION: Duration = Duration::from_millis(160);
+const PROGRESS_TWEEN_DURATION: Duration = Duration::from_millis(220);
 
 /// Maximum number of versions kept in the undo/redo history stack.
 /// Defined in ui-interaction-spec.md §6.3 — "最大深度: 20 版本".
@@ -272,17 +278,44 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
         }
 
         Message::ZoomInClicked => {
-            app.preview.zoom_level = (app.preview.zoom_level + 0.25).clamp(0.5, 2.5);
+            let now = Instant::now();
+            app.preview.anim_now = now;
+            app.preview.target_zoom_level = (app.preview.target_zoom_level + 0.25).clamp(0.5, 2.5);
+            app.preview.zoom_tween.retarget(
+                app.preview.target_zoom_level,
+                now,
+                ZOOM_TWEEN_DURATION,
+                CubicBezier::SNAPPY_OUT,
+            );
             Command::none()
         }
 
         Message::ZoomOutClicked => {
-            app.preview.zoom_level = (app.preview.zoom_level - 0.25).clamp(0.5, 2.5);
+            let now = Instant::now();
+            app.preview.anim_now = now;
+            app.preview.target_zoom_level = (app.preview.target_zoom_level - 0.25).clamp(0.5, 2.5);
+            app.preview.zoom_tween.retarget(
+                app.preview.target_zoom_level,
+                now,
+                ZOOM_TWEEN_DURATION,
+                CubicBezier::SNAPPY_OUT,
+            );
             Command::none()
         }
 
         Message::ZoomResetClicked => {
-            app.preview.zoom_level = 1.0;
+            let now = Instant::now();
+            app.preview.anim_now = now;
+            app.preview.target_zoom_level = 1.0;
+            app.preview
+                .zoom_tween
+                .retarget(1.0, now, ZOOM_TWEEN_DURATION, CubicBezier::SNAPPY_OUT);
+            Command::none()
+        }
+
+        Message::AnimationTick(now) => {
+            app.preview.anim_now = now;
+            app.preview.zoom_level = app.preview.zoom_tween.value_at(now);
             Command::none()
         }
 
@@ -350,6 +383,20 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                 return Command::none();
             }
             if let Some(ref path) = app.current_file_path {
+                let now = Instant::now();
+                app.preview.anim_now = now;
+                app.preview.conversion_started_at = Some(now);
+                app.preview.progress_tween.reset(0.0, now);
+                app.preview.progress_tween.retarget(
+                    stage_target_progress(
+                        pdf_agent_core::pipeline::stage::PipelineStage::Idle,
+                        0,
+                        0,
+                    ),
+                    now,
+                    PROGRESS_TWEEN_DURATION,
+                    CubicBezier::SNAPPY_OUT,
+                );
                 app.main_state = MainState::Converting {
                     file_path: path.clone(),
                     progress: pdf_agent_core::pipeline::job_event::JobProgress {
@@ -369,6 +416,22 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                 return Command::none();
             }
             if let Some(ref path) = app.current_file_path {
+                let now = Instant::now();
+                app.preview.anim_now = now;
+                if app.preview.conversion_started_at.is_none() {
+                    app.preview.conversion_started_at = Some(now);
+                }
+                let target = stage_target_progress(
+                    progress.stage,
+                    progress.current_page,
+                    progress.total_pages,
+                );
+                app.preview.progress_tween.retarget(
+                    target,
+                    now,
+                    PROGRESS_TWEEN_DURATION,
+                    CubicBezier::SNAPPY_OUT,
+                );
                 app.main_state = MainState::Converting {
                     file_path: path.clone(),
                     progress,
@@ -386,19 +449,17 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                 return Command::none();
             }
             app.current_job_id = None;
+            let now = Instant::now();
+            app.preview.anim_now = now;
+            app.preview.conversion_started_at = None;
+            app.preview.progress_tween.reset(1.0, now);
             if let Some(path) = app.current_file_path.clone() {
                 app.push_log(format!(
                     "Conversion finished ({}): {} pages",
                     job_id,
                     document.pages.len()
                 ));
-                persist_conversion_job(
-                    &job_id,
-                    &path,
-                    document.pages.len(),
-                    Some(&markdown),
-                    None,
-                );
+                persist_conversion_job(&job_id, &path, document.pages.len(), Some(&markdown), None);
                 app.recent_history = load_recent_history(15);
                 app.preview.recent_jobs_count = app.recent_history.len();
                 app.main_state = MainState::Converted {
@@ -422,6 +483,10 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                 return Command::none();
             }
             app.current_job_id = None;
+            let now = Instant::now();
+            app.preview.anim_now = now;
+            app.preview.conversion_started_at = None;
+            app.preview.progress_tween.reset(0.0, now);
             if let Some(ref path) = app.current_file_path {
                 persist_conversion_job(&job_id, path, app.total_pages, None, Some(&error));
                 app.recent_history = load_recent_history(15);
@@ -439,6 +504,10 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                 app.job_manager.cancel_job(&job_id);
                 app.push_log(format!("Cancelled conversion job {}", job_id));
             }
+            let now = Instant::now();
+            app.preview.anim_now = now;
+            app.preview.conversion_started_at = None;
+            app.preview.progress_tween.reset(0.0, now);
             if let Some(ref path) = app.current_file_path {
                 app.main_state = MainState::PdfLoaded {
                     file_path: path.clone(),
@@ -578,7 +647,8 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                             Ok(new_markdown) => {
                                 let path = file_path.clone();
                                 app.history.truncate(app.history_index + 1);
-                                app.history.push((updated_doc.clone(), new_markdown.clone()));
+                                app.history
+                                    .push((updated_doc.clone(), new_markdown.clone()));
                                 while app.history.len() > MAX_HISTORY_DEPTH {
                                     app.history.remove(0);
                                     if app.history_index > 0 {
@@ -855,9 +925,8 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
             match save_settings_cmd(&app.config, &app.api_key) {
                 Ok(()) => {
                     app.runtime_readiness = RuntimeReadiness::probe(&app.config);
-                    app.preview.settings_status = Some(
-                        "Settings saved to local SQLite storage & OS Keyring.".to_string(),
-                    );
+                    app.preview.settings_status =
+                        Some("Settings saved to local SQLite storage & OS Keyring.".to_string());
                 }
                 Err(e) => {
                     app.preview.settings_status = Some(format!("Failed to save settings: {}", e));
@@ -896,7 +965,8 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                     app.preview.model_download_status = Some(msg);
                 }
                 Err(err) => {
-                    app.preview.model_download_status = Some(format!("Model download failed: {}", err));
+                    app.preview.model_download_status =
+                        Some(format!("Model download failed: {}", err));
                 }
             }
             Command::none()
@@ -945,7 +1015,9 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
 
         Message::ExportJsonClicked => {
             if let MainState::Converted {
-                document, file_path, ..
+                document,
+                file_path,
+                ..
             } = &app.main_state
             {
                 let default_filename = export_filename_with_ext(file_path, "json");
@@ -996,12 +1068,10 @@ fn refresh_pdf_overlay_handle(app: &mut App) {
                 .filter(|b| b.needs_review)
                 .map(|b| b.bbox)
                 .collect();
-            let selected_box = app.selected_block_id.as_deref().and_then(|sel_id| {
-                page.blocks
-                    .iter()
-                    .find(|b| b.id == sel_id)
-                    .map(|b| b.bbox)
-            });
+            let selected_box = app
+                .selected_block_id
+                .as_deref()
+                .and_then(|sel_id| page.blocks.iter().find(|b| b.id == sel_id).map(|b| b.bbox));
             img.with_block_overlays(page.width, page.height, &review_boxes, selected_box)
         } else {
             img.clone()
@@ -1082,13 +1152,10 @@ fn find_next_review_block(
         .iter()
         .flat_map(|page| {
             let h = page.height.max(1.0);
-            page.blocks
-                .iter()
-                .filter(|b| b.needs_review)
-                .map(move |b| {
-                    let ratio = (((b.bbox.y0 + b.bbox.y1) * 0.5) / h).clamp(0.0, 1.0) as f32;
-                    (b.id.clone(), page.index, ratio)
-                })
+            page.blocks.iter().filter(|b| b.needs_review).map(move |b| {
+                let ratio = (((b.bbox.y0 + b.bbox.y1) * 0.5) / h).clamp(0.0, 1.0) as f32;
+                (b.id.clone(), page.index, ratio)
+            })
         })
         .collect();
 
@@ -1275,5 +1342,21 @@ mod tests {
         } else {
             panic!("expected Converted state");
         }
+    }
+
+    #[test]
+    fn test_zoom_transitions_smoothly_via_animation_tick() {
+        let mut app = make_test_app();
+        let _ = handle_message(&mut app, Message::ZoomInClicked);
+        assert!((app.preview.target_zoom_level - 1.25).abs() < 1e-4);
+
+        let mid_time = app.preview.anim_now + Duration::from_millis(80);
+        let _ = handle_message(&mut app, Message::AnimationTick(mid_time));
+        assert!(app.preview.zoom_level > 1.0 && app.preview.zoom_level < 1.25);
+
+        let end_time = mid_time + Duration::from_millis(200);
+        let _ = handle_message(&mut app, Message::AnimationTick(end_time));
+        assert!((app.preview.zoom_level - 1.25).abs() < 1e-4);
+        assert!(!app.preview.has_active_animations(false));
     }
 }

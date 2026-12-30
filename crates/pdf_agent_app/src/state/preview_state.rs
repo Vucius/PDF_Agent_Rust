@@ -1,4 +1,6 @@
+use crate::easing::Tween;
 use iced::widget::scrollable;
+use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub struct PreviewState {
@@ -7,6 +9,11 @@ pub struct PreviewState {
     pub sync_enabled: bool,
     pub page_scope_only: bool,
     pub zoom_level: f32,
+    pub target_zoom_level: f32,
+    pub zoom_tween: Tween,
+    pub progress_tween: Tween,
+    pub anim_now: Instant,
+    pub conversion_started_at: Option<Instant>,
     pub show_logs: bool,
     pub is_patching: bool,
     pub is_direct_editing: bool,
@@ -24,12 +31,18 @@ pub struct PreviewState {
 
 impl Default for PreviewState {
     fn default() -> Self {
+        let now = Instant::now();
         Self {
             pdf_scroll_offset: 0.0,
             markdown_scroll_offset: 0.0,
             sync_enabled: true,
             page_scope_only: true,
             zoom_level: 1.0,
+            target_zoom_level: 1.0,
+            zoom_tween: Tween::settled(1.0),
+            progress_tween: Tween::settled(0.0),
+            anim_now: now,
+            conversion_started_at: None,
             show_logs: false,
             is_patching: false,
             is_direct_editing: false,
@@ -44,6 +57,25 @@ impl Default for PreviewState {
             settings_status: None,
             recent_jobs_count: 0,
         }
+    }
+}
+
+impl PreviewState {
+    pub fn has_active_animations(&self, is_converting: bool) -> bool {
+        is_converting
+            || self.zoom_tween.is_active(self.anim_now)
+            || self.progress_tween.is_active(self.anim_now)
+    }
+
+    pub fn conversion_pulse_phase(&self) -> f32 {
+        let Some(started) = self.conversion_started_at else {
+            return 0.0;
+        };
+        let elapsed = self
+            .anim_now
+            .saturating_duration_since(started)
+            .as_secs_f32();
+        (elapsed / 1.8).fract()
     }
 }
 
