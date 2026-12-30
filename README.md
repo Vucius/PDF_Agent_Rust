@@ -34,7 +34,7 @@ pdf_agent_cli       — Command-line batch & diagnostic conversion tool
 ## Prebuilt Packages & CI/CD
 
 GitHub Actions continuously validates and packages **macOS (`arm64`)** and **Windows (`x64`)**:
-- **CI (`.github/workflows/ci.yml`)**: Runs `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` (**84 tests**) on `macos-latest` and `windows-latest`.
+- **CI (`.github/workflows/ci.yml`)**: Runs `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` (**90 tests**) on `macos-latest` and `windows-latest`.
 - **Release (`.github/workflows/release.yml`)**: Builds release binaries, bundles platform PDFium (`libpdfium.dylib` / `pdfium.dll`), smoke-tests the CLI, and packages:
   - `PDF_Agent_Rust-<version>-macos-arm64.zip` (`PDF_Agent_Rust.app` + `pdf_agent_cli` + `libpdfium.dylib`)
   - `PDF_Agent_Rust-<version>-windows-x64.zip` (`pdf_agent_app.exe` + `pdf_agent_cli.exe` + `pdfium.dll`)
@@ -56,7 +56,7 @@ After unzipping a release package, open **Settings → Download / Verify Lightwe
 ### Build & Test
 
 ```bash
-# Run clippy & full workspace tests (84 unit + integration tests)
+# Run clippy & full workspace tests (90 unit + integration tests)
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 
@@ -76,23 +76,23 @@ cargo run --release -p pdf_agent_app
 # Auto mode (native extraction + regional/full-page OCR fallback + PNG figure export)
 cargo run --release -p pdf_agent_cli -- --input sample.pdf --output output.md --ocr-mode auto --format markdown
 
-# Supported flags: --ocr-mode <auto|always|never> --format <markdown|json|html> --password <PW> --verbose
+# Supported flags: --ocr-mode <auto|always|never|accurate|vlm|auto+vlm> --format <markdown|json|html> --password <PW> --llm-provider <ollama|openai|...> --llm-model <MODEL> --verbose
 ```
 
 ## Verified Benchmark Snapshot (Apple Silicon `arm64`, Release Build)
 
-Measured with `/usr/bin/time -l ./target/release/pdf_agent_cli` across 5 real PDF archetypes using the default auto-discovered Apache 2.0 model stack (`PP-DocLayout-S` 4.69 MB + `PP-OCRv5_mobile` 20.37 MB):
+Measured with `/usr/bin/time -l ./target/release/pdf_agent_cli` across 6 real PDF archetypes using the default Apache 2.0 stack (PDFium persistent worker + object-precheck native fast-path + chunked stage-first `PP-DocLayout-S` / width-bucketed batched `PP-OCRv5_mobile`):
 
 | Sample Archetype | Mode | Wall Time | Peak Memory Footprint | Highlights |
 | --- | --- | --- | --- | --- |
-| Native English (PDFium only, no ONNX) | `never` | `0.01–0.04s` | `12.5 MB` | Pure native extraction & rendering baseline |
-| Native English + Layout (`native_sample.pdf`) | `auto` | `1.64–2.90s` | `445 MB` | Headings + bullet list, 0 OCR triggered |
-| Native Chinese 2-Col + Table (`native_chinese_2col.pdf`) | `auto` | `1.53s` | `446 MB` | CIDFont + Kangxi norm + XY-Cut reading order + GFM table |
-| Hybrid Native + Scanned Table (`hybrid_sample.pdf`) | `auto` | `2.04s` | `525 MB` | Gate-3 regional 192-DPI crop OCR reconstructs GFM table |
-| 100% Scanned Bilingual (`scanned_sample.pdf`) | `auto` | `2.29s` | `725 MB` | Full CN+EN OCR with lazy session release |
-| 2-Page Math + PUA Garbled Fallback (`math_and_garbled_sample.pdf`) | `auto` | `2.58s` | `741 MB` | Clean `$$` LaTeX display math + Gate-1 PUA OCR recovery |
+| Native English (`native_sample.pdf`) | `auto` (fast-path) | **`0.06s`** | **`21 MB`** | Zero-ONNX PDFium fast-path, headings + bullet list |
+| Native Chinese 2-Col + Table (`native_chinese_2col.pdf`) | `auto` (fast-path) | **`0.02s`** | **`25 MB`** | CIDFont + Kangxi norm + XY-Cut 2-col + GFM table |
+| Hybrid Native + Scanned Table (`hybrid_sample.pdf`) | `auto` | `2.34s` | `590 MB` | Object pre-check detects embedded image → regional 192-DPI crop OCR |
+| 100% Scanned Bilingual (`scanned_sample.pdf`) | `auto` | `2.25s` | `729 MB` | Full CN+EN OCR with batched CTC recognition |
+| 6-Page Scanned Bilingual (`scanned_6pages.pdf`) | `auto` | **`3.98s`** (`0.66s/p`) | `997 MB` | Chunked stage-first execution (**3.5×–3.7× faster** vs per-page reload) |
+| 2-Page Math + PUA Garbled Fallback (`math_and_garbled_sample.pdf`) | `auto` | `2.43s` | `671 MB` | Clean `$$` LaTeX display math + Gate-1 PUA OCR recovery |
 
-> Note: Switching default layout detection from `PP-DocLayout-L-onnx-int8` (32 MB) to `PP-DocLayout-S` (4.69 MB FP32) achieved **2.0x–2.6x speedup** and **43%–65% lower peak memory footprint**. During active ONNX inference on macOS, `libonnxruntime` incurs a ~440 MB baseline runtime/activation peak; OCR sessions are unloaded immediately after inference when `lazy_unload_ocr = true`.
+> Note: Clean born-digital pages verified by PDFium object pre-check (zero large images, zero Form XObjects, `< 12` vector paths, clean text) skip rasterization and ONNX layout automatically (`~50×–90×` faster, `~20×` lower RAM). Use `--ocr-mode accurate` to force ONNX layout on every page, or `--ocr-mode vlm` / `auto+vlm` with local **Ollama** vision models (`qwen2.5vl:7b`, `minicpm-v`, etc.).
 
 ## Configuration & Keyboard Shortcuts
 
@@ -100,7 +100,7 @@ Configure via the **Settings** tab (persisted to OS standard SQLite storage; API
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| OCR Mode | `auto` | `auto` (3-gate hybrid) / `always` (full OCR) / `never` (native only) |
+| OCR Mode | `auto` | `auto` / `always` / `never` / `accurate` / `vlm` / `auto+vlm` |
 | Output Format | `markdown` | `markdown` / `json` / `html` |
 | Page Range | `all` | `all` or custom ranges such as `1-3, 5` |
 | Models Directory | Auto | Optional override for local ONNX models directory |

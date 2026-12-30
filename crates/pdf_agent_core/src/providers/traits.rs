@@ -186,11 +186,25 @@ impl PageImage {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageContentSummary {
+    pub image_objects: usize,
+    pub large_image_objects: usize,
+    pub path_objects: usize,
+    pub form_objects: usize,
+}
+
 pub trait DocumentProvider: Send + Sync {
     fn page_count(&self) -> Result<usize>;
     fn page_size(&self, page_index: usize) -> Result<(f64, f64)>;
     fn render_page(&self, page_index: usize, dpi: u32) -> Result<PageImage>;
     fn extract_native_text(&self, page_index: usize) -> Result<Vec<Line>>;
+
+    /// Lightweight object-level inspection (images, vector paths, form XObjects) requiring
+    /// zero rasterization, used to safely fast-path pure born-digital text pages.
+    fn page_content_summary(&self, _page_index: usize) -> Option<PageContentSummary> {
+        None
+    }
 
     /// Renders and crops a specific region (in page PDF point coordinates) at `dpi`.
     fn render_region(

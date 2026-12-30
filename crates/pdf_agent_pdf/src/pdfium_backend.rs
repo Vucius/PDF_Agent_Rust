@@ -1,5 +1,5 @@
 use crate::error::{Error, Result};
-use pdf_agent_core::providers::traits::PageImage;
+use pdf_agent_core::providers::traits::{PageContentSummary, PageImage};
 use pdf_agent_core::schema::line::Line;
 use pdfium_render::prelude::*;
 use std::collections::VecDeque;
@@ -49,6 +49,11 @@ enum WorkerRequest {
         key: DocCacheKey,
         page_index: usize,
         reply: mpsc::SyncSender<Result<Vec<Line>>>,
+    },
+    PageContentSummary {
+        key: DocCacheKey,
+        page_index: usize,
+        reply: mpsc::SyncSender<Result<PageContentSummary>>,
     },
 }
 
@@ -270,6 +275,48 @@ fn pdfium_worker() -> std::result::Result<&'static mpsc::Sender<WorkerRequest>, 
                             });
                             let _ = reply.send(res);
                         }
+                        WorkerRequest::PageContentSummary {
+                            key,
+                            page_index,
+                            reply,
+                        } => {
+                            let res = with_pdfium_doc(pdfium, &mut cache, &key, |doc| {
+                                let pages = doc.pages();
+                                if page_index >= pages.len() as usize {
+                                    return Err(Error::PageOutOfBounds(page_index));
+                                }
+                                let page = pages.get(page_index as u16).map_err(|e| {
+                                    Error::Processing(format!("PDFium page error: {:?}", e))
+                                })?;
+                                let mut summary = PageContentSummary::default();
+                                for obj in page.objects().iter() {
+                                    match &obj {
+                                        PdfPageObject::Image(img) => {
+                                            summary.image_objects += 1;
+                                            let is_large = img
+                                                .bounds()
+                                                .map(|r| {
+                                                    r.width().value >= 36.0
+                                                        && r.height().value >= 36.0
+                                                })
+                                                .unwrap_or(true);
+                                            if is_large {
+                                                summary.large_image_objects += 1;
+                                            }
+                                        }
+                                        PdfPageObject::Path(_) => {
+                                            summary.path_objects += 1;
+                                        }
+                                        PdfPageObject::XObjectForm(_) => {
+                                            summary.form_objects += 1;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                Ok(summary)
+                            });
+                            let _ = reply.send(res);
+                        }
                     }
                 }
             })
@@ -329,6 +376,24 @@ pub fn pdfium_extract_native_text(
     let tx = pdfium_worker().map_err(Error::Processing)?;
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
     tx.send(WorkerRequest::ExtractNativeText {
+        key: DocCacheKey::from_path(path, password),
+        page_index,
+        reply: reply_tx,
+    })
+    .map_err(|e| Error::Processing(format!("PDFium worker send error: {}", e)))?;
+    reply_rx
+        .recv()
+        .map_err(|e| Error::Processing(format!("PDFium worker recv error: {}", e)))?
+}
+
+pub fn pdfium_page_content_summary(
+    path: &Path,
+    page_index: usize,
+    password: Option<&str>,
+) -> Result<PageContentSummary> {
+    let tx = pdfium_worker().map_err(Error::Processing)?;
+    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    tx.send(WorkerRequest::PageContentSummary {
         key: DocCacheKey::from_path(path, password),
         page_index,
         reply: reply_tx,

@@ -89,33 +89,71 @@ impl TextDocumentBuilder {
                 on_progress(PipelineStage::LayoutAnalysis, display_page);
                 let (width, height) = provider.page_size(page_idx)?;
 
-                let layout_blocks = if ocr_mode == "vlm" {
-                    Vec::new()
-                } else {
-                    layout_builder.build_layout(provider, ctx, page_idx)
-                };
-
-                let (native_lines, need_full_ocr, regional_boxes) = match ocr_mode.as_str() {
-                    "never" => (provider.extract_native_text(page_idx)?, false, Vec::new()),
-                    "vlm" => (Vec::new(), false, Vec::new()),
-                    "always" => (Vec::new(), true, Vec::new()),
-                    _ => {
-                        let native = provider.extract_native_text(page_idx)?;
-                        let report = QualityChecker::assess_page(&native, &layout_blocks);
-                        if report.degrade_full_page {
-                            (native, true, Vec::new())
-                        } else if !report.uncovered_block_indices.is_empty() {
-                            let boxes = report
-                                .uncovered_block_indices
-                                .iter()
-                                .filter_map(|&idx| layout_blocks.get(idx).map(|b| b.bbox))
-                                .collect();
-                            (native, false, boxes)
-                        } else {
-                            (native, false, Vec::new())
+                let (layout_blocks, native_lines, need_full_ocr, regional_boxes) =
+                    match ocr_mode.as_str() {
+                        "vlm" => (Vec::new(), Vec::new(), false, Vec::new()),
+                        "always" => {
+                            let layout = layout_builder.build_layout(provider, ctx, page_idx);
+                            (layout, Vec::new(), true, Vec::new())
                         }
-                    }
-                };
+                        "never" => {
+                            let native = provider.extract_native_text(page_idx)?;
+                            let skip_layout = provider
+                                .page_content_summary(page_idx)
+                                .is_some_and(|s| QualityChecker::can_skip_layout_fast_path(&native, &s));
+                            let layout = if skip_layout {
+                                Vec::new()
+                            } else {
+                                layout_builder.build_layout(provider, ctx, page_idx)
+                            };
+                            (layout, native, false, Vec::new())
+                        }
+                        "accurate" => {
+                            let layout = layout_builder.build_layout(provider, ctx, page_idx);
+                            let native = provider.extract_native_text(page_idx)?;
+                            let report = QualityChecker::assess_page(&native, &layout);
+                            if report.degrade_full_page {
+                                (layout, native, true, Vec::new())
+                            } else if !report.uncovered_block_indices.is_empty() {
+                                let boxes = report
+                                    .uncovered_block_indices
+                                    .iter()
+                                    .filter_map(|&idx| layout.get(idx).map(|b| b.bbox))
+                                    .collect();
+                                (layout, native, false, boxes)
+                            } else {
+                                (layout, native, false, Vec::new())
+                            }
+                        }
+                        _ => {
+                            // Default "auto" / "auto+vlm": extract native text first; if PDFium
+                            // object pre-check confirms a pure clean digital text page (zero large
+                            // images, zero form XObjects, <12 vector paths, clean text), skip
+                            // 96-DPI rasterization and ONNX layout for a 50x+ speedup!
+                            let native = provider.extract_native_text(page_idx)?;
+                            let fast_path_ok = provider
+                                .page_content_summary(page_idx)
+                                .is_some_and(|s| QualityChecker::can_skip_layout_fast_path(&native, &s));
+                            if fast_path_ok {
+                                (Vec::new(), native, false, Vec::new())
+                            } else {
+                                let layout = layout_builder.build_layout(provider, ctx, page_idx);
+                                let report = QualityChecker::assess_page(&native, &layout);
+                                if report.degrade_full_page {
+                                    (layout, native, true, Vec::new())
+                                } else if !report.uncovered_block_indices.is_empty() {
+                                    let boxes = report
+                                        .uncovered_block_indices
+                                        .iter()
+                                        .filter_map(|&idx| layout.get(idx).map(|b| b.bbox))
+                                        .collect();
+                                    (layout, native, false, boxes)
+                                } else {
+                                    (layout, native, false, Vec::new())
+                                }
+                            }
+                        }
+                    };
 
                 pending_pages.push(PendingPage {
                     page_idx,

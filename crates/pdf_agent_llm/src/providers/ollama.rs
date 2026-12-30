@@ -9,6 +9,18 @@ use serde_json::{json, Value};
 use std::sync::Mutex;
 use std::time::Duration;
 
+fn build_ollama_client(base_url: &str) -> reqwest::Client {
+    let lower = base_url.to_ascii_lowercase();
+    let is_local = lower.contains("://localhost")
+        || lower.contains("://127.0.0.1")
+        || lower.contains("://[::1]");
+    let mut builder = reqwest::Client::builder();
+    if is_local {
+        builder = builder.no_proxy();
+    }
+    builder.build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
 /// Queries a local or remote Ollama server (`GET {base_url}/api/tags`) and returns the
 /// sorted list of installed model names (e.g. `["llama3.2-vision:11b", "qwen2.5vl:7b"]`).
 pub async fn list_ollama_models(base_url: &str) -> Result<Vec<String>> {
@@ -20,8 +32,15 @@ pub async fn list_ollama_models(base_url: &str) -> Result<Vec<String>> {
         format!("{}/api/tags", root)
     };
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+    let lower = url.to_ascii_lowercase();
+    let is_local = lower.contains("://localhost")
+        || lower.contains("://127.0.0.1")
+        || lower.contains("://[::1]");
+    let mut client_builder = reqwest::Client::builder().timeout(Duration::from_secs(5));
+    if is_local {
+        client_builder = client_builder.no_proxy();
+    }
+    let client = client_builder
         .build()
         .map_err(|e| Error::Llm(format!("Failed to build HTTP client: {}", e)))?;
 
@@ -69,10 +88,11 @@ pub struct OllamaLlmService {
 
 impl OllamaLlmService {
     pub fn new(base_url: String, model_name: String) -> Self {
+        let client = build_ollama_client(&base_url);
         Self {
             base_url,
             model_name,
-            client: reqwest::Client::new(),
+            client,
             retry_config: RetryConfig::default(),
             rate_limiter: Mutex::new(TokenBucket::new(10.0, 4.0)),
         }
@@ -206,9 +226,39 @@ mod tests {
         let addr = listener.local_addr().expect("addr");
         let server = tokio::spawn(async move {
             if let Ok((mut socket, _)) = listener.accept().await {
-                let mut buf = [0u8; 4096];
-                let n = socket.read(&mut buf).await.unwrap_or(0);
-                let req_str = String::from_utf8_lossy(&buf[..n]);
+                let mut data = Vec::new();
+                let mut buf = [0u8; 2048];
+                let mut expected_total: Option<usize> = None;
+                loop {
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    data.extend_from_slice(&buf[..n]);
+                    if expected_total.is_none() {
+                        if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let header_str = String::from_utf8_lossy(&data[..pos]);
+                            let content_len = header_str
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        v.trim().parse::<usize>().ok()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or(0);
+                            expected_total = Some(pos + 4 + content_len);
+                        }
+                    }
+                    if let Some(total) = expected_total {
+                        if data.len() >= total {
+                            break;
+                        }
+                    }
+                }
+                let req_str = String::from_utf8_lossy(&data);
                 assert!(req_str.contains("/api/chat"));
                 assert!(req_str.contains("\"images\":[\"QUJD\"]"));
                 let body = r##"{"message":{"role":"assistant","content":"# Title\n\nParsed by Ollama"}}"##;

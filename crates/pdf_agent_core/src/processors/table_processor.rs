@@ -241,6 +241,37 @@ impl DocumentProcessor for TableProcessor {
                     Self::try_detect_single_row_table(block);
                 }
             }
+
+            // Merge consecutive single-row Table blocks on the same page (e.g. from native fast-path
+            // without a layout wrapper) into a single valid GFM table with `| --- |` separator.
+            let old_blocks = std::mem::take(&mut page.blocks);
+            let mut merged_blocks: Vec<Block> = Vec::with_capacity(old_blocks.len());
+            for block in old_blocks {
+                let is_single_row_table = block.block_type == BlockType::Table
+                    && !Self::is_already_markdown_table(&block.text)
+                    && !block.lines.is_empty();
+
+                if is_single_row_table {
+                    let can_merge = merged_blocks.last().is_some_and(|prev| {
+                        prev.block_type == BlockType::Table
+                            && !prev.lines.is_empty()
+                            && (block.bbox.y0 - prev.bbox.y1) <= 45.0
+                    });
+                    if can_merge {
+                        if let Some(prev) = merged_blocks.last_mut() {
+                            prev.bbox = prev.bbox.merge(&block.bbox);
+                            prev.lines.extend(block.lines);
+                            if let Some(md_table) = Self::format_lines_as_markdown_table(&prev.lines)
+                            {
+                                prev.text = md_table;
+                            }
+                        }
+                        continue;
+                    }
+                }
+                merged_blocks.push(block);
+            }
+            page.blocks = merged_blocks;
         }
         Ok(())
     }
@@ -297,5 +328,41 @@ mod tests {
         assert!(rendered.contains("| --- | --- |"));
         assert!(rendered.contains("| Layout Model | PP-DocLayout-L (32MB) |"));
         assert!(rendered.contains("| OCR Model | PP-OCRv5 Mobile |"));
+    }
+
+    #[test]
+    fn test_merges_consecutive_single_row_tables_into_gfm_table() {
+        let make_row = |id: &str, y: f64, c1: &str, c2: &str, c3: &str| {
+            let s1 = Span::new(c1.to_string(), "Font".to_string(), 11.0, BBox::new(50.0, y, 130.0, y + 14.0), vec![]);
+            let s2 = Span::new(c2.to_string(), "Font".to_string(), 11.0, BBox::new(200.0, y, 290.0, y + 14.0), vec![]);
+            let s3 = Span::new(c3.to_string(), "Font".to_string(), 11.0, BBox::new(360.0, y, 450.0, y + 14.0), vec![]);
+            let lbox = BBox::new(50.0, y, 450.0, y + 14.0);
+            let line = Line::new(vec![s1, s2, s3], lbox);
+            Block::new(id.to_string(), lbox, BlockType::Text, format!("{} {} {}", c1, c2, c3), vec![line])
+        };
+
+        let mut doc = Document::new(
+            "fast_table.pdf".to_string(),
+            vec![Page::new(
+                0,
+                600.0,
+                800.0,
+                vec![
+                    make_row("b0", 100.0, "Module", "Engine", "License"),
+                    make_row("b1", 122.0, "Native", "PDFium", "Apache 2.0"),
+                    make_row("b2", 144.0, "Layout", "PP-DocLayout", "Apache 2.0"),
+                ],
+            )],
+        );
+        let ctx = PipelineContext::new(PipelineConfig::default(), ServiceRegistry::new());
+        TableProcessor.process(&mut doc, &ctx).expect("ok");
+
+        assert_eq!(doc.pages[0].blocks.len(), 1);
+        assert_eq!(doc.pages[0].blocks[0].block_type, BlockType::Table);
+        let md = &doc.pages[0].blocks[0].text;
+        assert!(md.contains("| Module | Engine | License |"));
+        assert!(md.contains("| --- | --- | --- |"));
+        assert!(md.contains("| Native | PDFium | Apache 2.0 |"));
+        assert!(md.contains("| Layout | PP-DocLayout | Apache 2.0 |"));
     }
 }

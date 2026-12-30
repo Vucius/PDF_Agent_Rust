@@ -1,9 +1,9 @@
 use crate::error::{Error, Result};
 use crate::native_text::NativeTextExtractor;
 use crate::page_cache::PageCache;
-use crate::pdfium_backend::pdfium_load_page_sizes;
+use crate::pdfium_backend::{pdfium_load_page_sizes, pdfium_page_content_summary};
 use lopdf::{Document as LopdfDoc, Object, ObjectId};
-use pdf_agent_core::providers::traits::{DocumentProvider, PageImage};
+use pdf_agent_core::providers::traits::{DocumentProvider, PageContentSummary, PageImage};
 use pdf_agent_core::schema::line::Line;
 use std::path::Path;
 use std::sync::Mutex;
@@ -196,6 +196,10 @@ impl DocumentProvider for PdfProvider {
         let img = self.render_page(page_index, dpi)?;
         crate::page_image::encode_page_image_png(&img)
             .map_err(|e| pdf_agent_core::error::Error::Pdf(e.to_string()))
+    }
+
+    fn page_content_summary(&self, page_index: usize) -> Option<PageContentSummary> {
+        pdfium_page_content_summary(&self.file_path, page_index, self.password.as_deref()).ok()
     }
 
     fn extract_native_text(&self, page_index: usize) -> pdf_agent_core::Result<Vec<Line>> {
