@@ -1,4 +1,4 @@
-# PPT_Agent_Rust 接口定义 / API 契约 (Interface Definitions & API Contracts)
+# PDF_Agent_Rust 接口定义 / API 契约 (Interface Definitions & API Contracts)
 
 > 版本 1.0 · 2026-07-15
 > 基于现有代码签名提取 + execution_plan.md 规格补全
@@ -7,7 +7,7 @@
 
 ## 1. 概述
 
-本文档定义 PPT_Agent_Rust 各 crate 之间的**公开接口契约**，包括：
+本文档定义 PDF_Agent_Rust 各 crate 之间的**公开接口契约**，包括：
 
 1. **Core Traits** — 各模块必须实现的抽象接口
 2. **Data Contracts** — 跨模块传递的数据结构
@@ -746,7 +746,7 @@ impl DbConnection {
 pub struct KeyringStore { /* ... */ }
 
 impl KeyringStore {
-    /// 创建 KeyringStore (service_name = "ppt-agent-rust")
+    /// 创建 KeyringStore (service_name = "pdf-agent-rust", fallback "ppt-agent-rust")
     pub fn new() -> Self;
 
     /// 存储 API Key 到系统密钥环

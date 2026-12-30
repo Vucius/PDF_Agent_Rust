@@ -1,4 +1,4 @@
-# PPT_Agent_Rust
+# PDF_Agent_Rust
 
 A high-performance, zero-Python cross-platform desktop **PDF → Markdown / JSON / HTML conversion & human-in-the-loop proofreading workbench** written in Rust. Built on a layered pipeline inspired by [Marker](https://github.com/VikParuchuri/marker) with an `iced 0.12` native desktop UI, it pairs native PDF extraction (PDFium C++ primary + `lopdf` fallback) with lightweight **Apache 2.0** ONNX models (`PP-DocLayout-S` + `PP-OCRv5_mobile`) and optional local block-level multimodal LLM patching.
 
@@ -34,10 +34,10 @@ pdf_agent_cli       — Command-line batch & diagnostic conversion tool
 ## Prebuilt Packages & CI/CD
 
 GitHub Actions continuously validates and packages **macOS (`arm64`)** and **Windows (`x64`)**:
-- **CI (`.github/workflows/ci.yml`)**: Runs `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` (**80 tests**) on `macos-latest` and `windows-latest`.
+- **CI (`.github/workflows/ci.yml`)**: Runs `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` (**84 tests**) on `macos-latest` and `windows-latest`.
 - **Release (`.github/workflows/release.yml`)**: Builds release binaries, bundles platform PDFium (`libpdfium.dylib` / `pdfium.dll`), smoke-tests the CLI, and packages:
-  - `PPT_Agent_Rust-<version>-macos-arm64.zip` (`PPT_Agent_Rust.app` + `pdf_agent_cli` + `libpdfium.dylib`)
-  - `PPT_Agent_Rust-<version>-windows-x64.zip` (`pdf_agent_app.exe` + `pdf_agent_cli.exe` + `pdfium.dll`)
+  - `PDF_Agent_Rust-<version>-macos-arm64.zip` (`PDF_Agent_Rust.app` + `pdf_agent_cli` + `libpdfium.dylib`)
+  - `PDF_Agent_Rust-<version>-windows-x64.zip` (`pdf_agent_app.exe` + `pdf_agent_cli.exe` + `pdfium.dll`)
   - `SHA256SUMS.txt` (published automatically to GitHub Releases on `v*` tags)
 
 After unzipping a release package, open **Settings → Download / Verify Lightweight Models (~25 MB, Apache 2.0)** to fetch and SHA-256 verify all 4 ONNX models automatically (set `HF_ENDPOINT` if using a mirror).
@@ -56,7 +56,7 @@ After unzipping a release package, open **Settings → Download / Verify Lightwe
 ### Build & Test
 
 ```bash
-# Run clippy & full workspace tests (80 unit + integration tests)
+# Run clippy & full workspace tests (84 unit + integration tests)
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 

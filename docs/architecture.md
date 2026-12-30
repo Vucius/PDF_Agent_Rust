@@ -4,7 +4,7 @@
 
 ## System Architecture
 
-PPT_Agent_Rust follows a **Cargo Workspace + Layered Pipeline + iced UI Shell** architecture.
+PDF_Agent_Rust follows a **Cargo Workspace + Layered Pipeline + iced UI Shell** architecture.
 
 ### Crate Dependency Graph
 

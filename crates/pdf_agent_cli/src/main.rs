@@ -8,7 +8,7 @@ use pdf_agent_pdf::PdfProvider;
 use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
-#[command(author, version, about = "PPT_Agent_Rust CLI - PDF to Markdown Converter", long_about = None)]
+#[command(author, version, about = "PDF_Agent_Rust CLI - PDF to Markdown Converter", long_about = None)]
 struct Args {
     #[arg(short, long)]
     input: PathBuf,

@@ -122,9 +122,9 @@ impl Application for App {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            format!("PPT_Agent_Rust — {}", name)
+            format!("PDF_Agent_Rust — {}", name)
         } else {
-            "PPT_Agent_Rust - PDF to Markdown Converter".to_string()
+            "PDF_Agent_Rust - PDF to Markdown Converter".to_string()
         }
     }
 

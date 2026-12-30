@@ -1,4 +1,4 @@
-# PPT_Agent_Rust 客户端详细设计 (Client Detailed Design)
+# PDF_Agent_Rust 客户端详细设计 (Client Detailed Design)
 
 > 版本 1.0 · 2026-07-15
 > 基于 execution_plan.md 与实际代码分析
@@ -7,7 +7,7 @@
 
 ## 1. 系统概述
 
-PPT_Agent_Rust 是一个基于 Rust + iced 的高性能 PDF 转 Markdown 桌面客户端。系统架构采用 **Cargo Workspace + 分层管道 + iced UI 壳层** 模式，核心设计原则是「PDF 转换引擎 + 桌面壳」而非「桌面项目里加 PDF 功能」。
+PDF_Agent_Rust 是一个基于 Rust + iced 的高性能 PDF 转 Markdown 桌面客户端。系统架构采用 **Cargo Workspace + 分层管道 + iced UI 壳层** 模式，核心设计原则是「PDF 转换引擎 + 桌面壳」而非「桌面项目里加 PDF 功能」。
 
 ### 1.1 系统架构图
 
@@ -779,7 +779,7 @@ impl DbConnection {
 
 ```rust
 pub struct KeyringStore {
-    service_name: String,  // "ppt-agent-rust"
+    service_name: String,  // "pdf-agent-rust" (fallback: "ppt-agent-rust")
 }
 
 impl KeyringStore {

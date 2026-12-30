@@ -88,9 +88,9 @@ jobs:
           VERSION="${{ steps.meta.outputs.version }}"
           CLEAN_VER="${{ steps.meta.outputs.clean_version }}"
           PDFIUM_TMP="${RUNNER_TEMP}/pdfium"
-          STAGE_DIR="${RUNNER_TEMP}/PPT_Agent_Rust-${VERSION}-${{ matrix.platform }}"
-          APP_BUNDLE="${STAGE_DIR}/PPT_Agent_Rust.app"
-          ARCHIVE_NAME="PPT_Agent_Rust-${VERSION}-${{ matrix.platform }}.zip"
+          STAGE_DIR="${RUNNER_TEMP}/PDF_Agent_Rust-${VERSION}-${{ matrix.platform }}"
+          APP_BUNDLE="${STAGE_DIR}/PDF_Agent_Rust.app"
+          ARCHIVE_NAME="PDF_Agent_Rust-${VERSION}-${{ matrix.platform }}.zip"
 
           mkdir -p "${PDFIUM_TMP}" "${APP_BUNDLE}/Contents/MacOS" "${STAGE_DIR}/models"
 
@@ -113,7 +113,7 @@ jobs:
             <key>CFBundleDevelopmentRegion</key>
             <string>en</string>
             <key>CFBundleDisplayName</key>
-            <string>PPT_Agent_Rust</string>
+            <string>PDF_Agent_Rust</string>
             <key>CFBundleExecutable</key>
             <string>pdf_agent_app</string>
             <key>CFBundleIdentifier</key>
@@ -121,7 +121,7 @@ jobs:
             <key>CFBundleInfoDictionaryVersion</key>
             <string>6.0</string>
             <key>CFBundleName</key>
-            <string>PPT_Agent_Rust</string>
+            <string>PDF_Agent_Rust</string>
             <key>CFBundlePackageType</key>
             <string>APPL</string>
             <key>CFBundleShortVersionString</key>
@@ -147,7 +147,7 @@ jobs:
           "${STAGE_DIR}/pdf_agent_cli" --help > /dev/null
 
           mkdir -p dist
-          (cd "${RUNNER_TEMP}" && zip -r -y "${GITHUB_WORKSPACE}/dist/${ARCHIVE_NAME}" "PPT_Agent_Rust-${VERSION}-${{ matrix.platform }}")
+          (cd "${RUNNER_TEMP}" && zip -r -y "${GITHUB_WORKSPACE}/dist/${ARCHIVE_NAME}" "PDF_Agent_Rust-${VERSION}-${{ matrix.platform }}")
           ls -lh "dist/${ARCHIVE_NAME}"
 
       - name: Package Windows client (EXE + CLI + PDFium)
@@ -158,7 +158,7 @@ jobs:
           $version = "${{ steps.meta.outputs.version }}"
           $platform = "${{ matrix.platform }}"
           $pdfiumTmp = Join-Path $env:RUNNER_TEMP "pdfium"
-          $stageName = "PPT_Agent_Rust-$version-$platform"
+          $stageName = "PDF_Agent_Rust-$version-$platform"
           $stageDir = Join-Path $env:RUNNER_TEMP $stageName
           $archiveName = "$stageName.zip"
 

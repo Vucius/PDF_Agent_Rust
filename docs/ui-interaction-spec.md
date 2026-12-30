@@ -1,4 +1,4 @@
-# PPT_Agent_Rust 页面与交互稿 (UI/UX Interaction Specification)
+# PDF_Agent_Rust 页面与交互稿 (UI/UX Interaction Specification)
 
 > 版本 1.0 · 2026-07-15
 > 基于 execution_plan.md §13-§23 与现有代码分析
@@ -56,7 +56,7 @@ Transition: default=150ms ease-out
 启动尺寸: 屏幕宽度 × 66%, 屏幕高度 × 66%
 最小尺寸: 1024 × 640
 居中显示
-标题栏: "PPT_Agent_Rust - PDF to Markdown Converter"
+标题栏: "PDF_Agent_Rust - PDF to Markdown Converter"
 ```
 
 ### 2.2 全局布局结构
