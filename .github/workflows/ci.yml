@@ -111,13 +111,7 @@ jobs:
           "PDF_AGENT_REQUIRE_PDFIUM=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Run strict Clippy (zero unwrap/expect/panic/string_slice in libs & bins)
-        run: |
-          cargo clippy --workspace --lib --bins --locked -- \
-            -D warnings \
-            -D clippy::unwrap_used \
-            -D clippy::expect_used \
-            -D clippy::panic \
-            -D clippy::string_slice
+        run: cargo clippy --workspace --lib --bins --locked -- -D warnings -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::string_slice
 
       - name: Run full Clippy (all targets)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
