@@ -19,7 +19,7 @@ env:
 
 jobs:
   check-and-test:
-    name: Clippy & Test (${{ matrix.label }})
+    name: Clippy & L1/L2 Tests (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -27,8 +27,10 @@ jobs:
         include:
           - label: macOS arm64
             os: macos-latest
+            pdfium_archive: pdfium-mac-arm64.tgz
           - label: Windows x64
             os: windows-latest
+            pdfium_archive: pdfium-win-x64.tgz
 
     steps:
       - name: Checkout repository
@@ -62,8 +64,63 @@ jobs:
           restore-keys: |
             ort-windows-
 
-      - name: Run cargo clippy
+      - name: Cache PDFium native library
+        id: cache-pdfium
+        uses: actions/cache@v4
+        with:
+          path: .ci-pdfium
+          key: pdfium-${{ matrix.pdfium_archive }}-v1
+
+      - name: Download PDFium (macOS)
+        if: runner.os == 'macOS' && steps.cache-pdfium.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .ci-pdfium
+          curl -fsSL --retry 3 \
+            "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/${{ matrix.pdfium_archive }}" \
+            -o "${RUNNER_TEMP}/pdfium.tgz"
+          tar -xzf "${RUNNER_TEMP}/pdfium.tgz" -C "${RUNNER_TEMP}"
+          cp "${RUNNER_TEMP}/lib/libpdfium.dylib" .ci-pdfium/libpdfium.dylib
+
+      - name: Download PDFium (Windows)
+        if: runner.os == 'Windows' && steps.cache-pdfium.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path ".ci-pdfium" | Out-Null
+          $tgz = Join-Path $env:RUNNER_TEMP "pdfium.tgz"
+          curl.exe -fsSL --retry 3 `
+            "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/${{ matrix.pdfium_archive }}" `
+            -o $tgz
+          tar.exe -xzf $tgz -C $env:RUNNER_TEMP
+          Copy-Item (Join-Path $env:RUNNER_TEMP "bin\pdfium.dll") -Destination ".ci-pdfium\pdfium.dll"
+
+      - name: Export PDFium test environment (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          echo "PDFIUM_DYNAMIC_LIB_PATH=${GITHUB_WORKSPACE}/.ci-pdfium" >> "$GITHUB_ENV"
+          echo "PDF_AGENT_REQUIRE_PDFIUM=1" >> "$GITHUB_ENV"
+
+      - name: Export PDFium test environment (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "PDFIUM_DYNAMIC_LIB_PATH=$env:GITHUB_WORKSPACE\.ci-pdfium" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PDF_AGENT_REQUIRE_PDFIUM=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Run strict Clippy (zero unwrap/expect/panic/string_slice in libs & bins)
+        run: |
+          cargo clippy --workspace --lib --bins --locked -- \
+            -D warnings \
+            -D clippy::unwrap_used \
+            -D clippy::expect_used \
+            -D clippy::panic \
+            -D clippy::string_slice
+
+      - name: Run full Clippy (all targets)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Run workspace unit & integration tests
+      - name: Run L1 unit tests & L2 real PDF/CLI integration tests
         run: cargo test --workspace --locked

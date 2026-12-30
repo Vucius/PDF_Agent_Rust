@@ -161,20 +161,33 @@ impl OrderProcessor {
     }
 
     fn sort_leaf(blocks: &mut [Block]) {
+        if blocks.len() <= 1 {
+            return;
+        }
         blocks.sort_by(|a, b| {
-            let y_tolerance = 5.0;
-            if (a.bbox.y0 - b.bbox.y0).abs() < y_tolerance {
-                a.bbox
-                    .x0
-                    .partial_cmp(&b.bbox.x0)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            } else {
-                a.bbox
-                    .y0
-                    .partial_cmp(&b.bbox.y0)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            }
+            a.bbox
+                .y0
+                .total_cmp(&b.bbox.y0)
+                .then_with(|| a.bbox.x0.total_cmp(&b.bbox.x0))
         });
+        let y_tolerance = 5.0;
+        let mut start = 0usize;
+        while start < blocks.len() {
+            let anchor_y = blocks[start].bbox.y0;
+            let mut end = start + 1;
+            while end < blocks.len() && (blocks[end].bbox.y0 - anchor_y).abs() < y_tolerance {
+                end += 1;
+            }
+            if end - start > 1 {
+                blocks[start..end].sort_by(|a, b| {
+                    a.bbox
+                        .x0
+                        .total_cmp(&b.bbox.x0)
+                        .then_with(|| a.bbox.y0.total_cmp(&b.bbox.y0))
+                });
+            }
+            start = end;
+        }
     }
 }
 

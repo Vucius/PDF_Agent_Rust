@@ -1,0 +1,138 @@
+{
+  "description": "L3 Real Academic Paper Golden Corpus for PDF_Agent_Rust end-to-end quality and speed regression testing. PDFs are downloaded on demand into tests/corpus/pdfs/ (git-ignored).",
+  "papers": [
+    {
+      "id": "attention_1706_03762",
+      "title": "Attention Is All You Need",
+      "arxiv_id": "1706.03762",
+      "url": "https://arxiv.org/pdf/1706.03762.pdf",
+      "tier": "quick",
+      "layout": "single-column + vector diagrams + equations + tables",
+      "min_pages": 15,
+      "min_headings": 4,
+      "min_tables": 1,
+      "min_figures": 1,
+      "required_keywords": [
+        "Attention Is All You Need",
+        "Transformer",
+        "Scaled Dot-Product Attention",
+        "Multi-Head Attention",
+        "WMT 2014"
+      ],
+      "reading_order_pairs": [
+        ["1 Introduction", "2 Background"],
+        ["2 Background", "3 Model Architecture"],
+        ["3 Model Architecture", "7 Conclusion"]
+      ]
+    },
+    {
+      "id": "swin_2103_14030",
+      "title": "Swin Transformer: Hierarchical Vision Transformer using Shifted Windows",
+      "arxiv_id": "2103.14030",
+      "url": "https://arxiv.org/pdf/2103.14030.pdf",
+      "tier": "quick",
+      "layout": "two-column + architecture figures + dense ablation tables + equations",
+      "min_pages": 14,
+      "min_headings": 4,
+      "min_tables": 1,
+      "min_figures": 2,
+      "required_keywords": [
+        "Swin Transformer",
+        "Shifted Windows",
+        "ImageNet",
+        "COCO",
+        "ADE20K"
+      ],
+      "reading_order_pairs": [
+        ["1. Introduction", "2. Related Work"],
+        ["2. Related Work", "3. Method"],
+        ["3. Method", "4. Experiments"]
+      ]
+    },
+    {
+      "id": "resnet_1512_03385",
+      "title": "Deep Residual Learning for Image Recognition",
+      "arxiv_id": "1512.03385",
+      "url": "https://arxiv.org/pdf/1512.03385.pdf",
+      "tier": "quick",
+      "layout": "two-column + vector curves + wide cross-column architecture table",
+      "min_pages": 12,
+      "min_headings": 4,
+      "min_tables": 1,
+      "min_figures": 2,
+      "required_keywords": [
+        "Deep Residual Learning",
+        "ImageNet",
+        "CIFAR-10",
+        "shortcut connections"
+      ],
+      "reading_order_pairs": [
+        ["1. Introduction", "2. Related Work"],
+        ["2. Related Work", "3. Deep Residual Learning"]
+      ]
+    },
+    {
+      "id": "ddpm_2006_11239",
+      "title": "Denoising Diffusion Probabilistic Models",
+      "arxiv_id": "2006.11239",
+      "url": "https://arxiv.org/pdf/2006.11239.pdf",
+      "tier": "full",
+      "layout": "single-column + dense LaTeX equations + multi-image sample grids + tables",
+      "min_pages": 20,
+      "min_headings": 4,
+      "min_tables": 1,
+      "min_figures": 2,
+      "required_keywords": [
+        "Denoising Diffusion Probabilistic Models",
+        "Markov chain",
+        "CIFAR10",
+        "variational bound"
+      ],
+      "reading_order_pairs": [
+        ["1 Introduction", "2 Background"],
+        ["2 Background", "4 Experiments"]
+      ]
+    },
+    {
+      "id": "sam_2304_02643",
+      "title": "Segment Anything",
+      "arxiv_id": "2304.02643",
+      "url": "https://arxiv.org/pdf/2304.02643.pdf",
+      "tier": "full",
+      "layout": "two-column + ultra-dense color image grids + multi-page stress test",
+      "min_pages": 25,
+      "min_headings": 4,
+      "min_tables": 1,
+      "min_figures": 4,
+      "required_keywords": [
+        "Segment Anything",
+        "SA-1B",
+        "promptable segmentation",
+        "zero-shot"
+      ],
+      "reading_order_pairs": [
+        ["1. Introduction", "2. Segment Anything Task"]
+      ]
+    },
+    {
+      "id": "docling_2408_09869",
+      "title": "Docling Technical Report",
+      "arxiv_id": "2408.09869",
+      "url": "https://arxiv.org/pdf/2408.09869.pdf",
+      "tier": "full",
+      "layout": "document-parsing technical report + pipeline diagrams + benchmark tables",
+      "min_pages": 8,
+      "min_headings": 3,
+      "min_tables": 1,
+      "min_figures": 1,
+      "required_keywords": [
+        "Docling",
+        "TableFormer",
+        "Markdown"
+      ],
+      "reading_order_pairs": [
+        ["1 Introduction", "2 Getting Started"]
+      ]
+    }
+  ]
+}

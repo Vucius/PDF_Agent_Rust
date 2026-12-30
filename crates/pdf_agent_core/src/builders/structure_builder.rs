@@ -77,21 +77,7 @@ impl StructureBuilder {
 
         for (mut block, mut block_lines) in layout_blocks.drain(..).zip(assigned_lines) {
             if !block_lines.is_empty() {
-                block_lines.sort_by(|a, b| {
-                    let dy = (a.bbox.y0 - b.bbox.y0).abs();
-                    let row_tol = (a.bbox.height().min(b.bbox.height()) * 0.45).clamp(4.0, 12.0);
-                    if dy <= row_tol {
-                        a.bbox
-                            .x0
-                            .partial_cmp(&b.bbox.x0)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    } else {
-                        a.bbox
-                            .y0
-                            .partial_cmp(&b.bbox.y0)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    }
-                });
+                Self::sort_lines_by_rows(&mut block_lines);
 
                 let mut min_line_conf = 1.0f32;
                 let mut any_garbled = false;
@@ -179,20 +165,7 @@ impl StructureBuilder {
         let content_w = (max_x - min_x).max(1.0);
         let mid_x = (min_x + max_x) * 0.5;
 
-        blocks.sort_by(|a, b| {
-            let dy = (a.bbox.y0 - b.bbox.y0).abs();
-            if dy < 6.0 {
-                a.bbox
-                    .x0
-                    .partial_cmp(&b.bbox.x0)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            } else {
-                a.bbox
-                    .y0
-                    .partial_cmp(&b.bbox.y0)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            }
-        });
+        Self::sort_blocks_by_rows(&mut blocks, 6.0);
 
         let mut result = Vec::with_capacity(blocks.len());
         let mut band: Vec<Block> = Vec::new();
@@ -213,6 +186,72 @@ impl StructureBuilder {
         }
 
         result
+    }
+
+    /// Strictly transitive row-clustered sort for lines inside a block.
+    fn sort_lines_by_rows(lines: &mut [Line]) {
+        if lines.len() <= 1 {
+            return;
+        }
+        lines.sort_by(|a, b| {
+            a.bbox
+                .y0
+                .total_cmp(&b.bbox.y0)
+                .then_with(|| a.bbox.x0.total_cmp(&b.bbox.x0))
+        });
+        let mut start = 0usize;
+        while start < lines.len() {
+            let anchor_y = lines[start].bbox.y0;
+            let anchor_h = lines[start].bbox.height();
+            let mut end = start + 1;
+            while end < lines.len() {
+                let row_tol = (anchor_h.min(lines[end].bbox.height()) * 0.45).clamp(4.0, 12.0);
+                if (lines[end].bbox.y0 - anchor_y).abs() <= row_tol {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            if end - start > 1 {
+                lines[start..end].sort_by(|a, b| {
+                    a.bbox
+                        .x0
+                        .total_cmp(&b.bbox.x0)
+                        .then_with(|| a.bbox.y0.total_cmp(&b.bbox.y0))
+                });
+            }
+            start = end;
+        }
+    }
+
+    /// Strictly transitive row-clustered sort for blocks within `y_tol`.
+    fn sort_blocks_by_rows(blocks: &mut [Block], y_tol: f64) {
+        if blocks.len() <= 1 {
+            return;
+        }
+        blocks.sort_by(|a, b| {
+            a.bbox
+                .y0
+                .total_cmp(&b.bbox.y0)
+                .then_with(|| a.bbox.x0.total_cmp(&b.bbox.x0))
+        });
+        let mut start = 0usize;
+        while start < blocks.len() {
+            let anchor_y = blocks[start].bbox.y0;
+            let mut end = start + 1;
+            while end < blocks.len() && (blocks[end].bbox.y0 - anchor_y).abs() <= y_tol {
+                end += 1;
+            }
+            if end - start > 1 {
+                blocks[start..end].sort_by(|a, b| {
+                    a.bbox
+                        .x0
+                        .total_cmp(&b.bbox.x0)
+                        .then_with(|| a.bbox.y0.total_cmp(&b.bbox.y0))
+                });
+            }
+            start = end;
+        }
     }
 
     fn sort_band_columns(mut band: Vec<Block>, mid_x: f64) -> Vec<Block> {

@@ -50,11 +50,7 @@ pub fn nms_layout_boxes(
     containment_threshold: f64,
 ) -> Vec<LayoutBox> {
     boxes.retain(|b| b.x1 > b.x0 + 1.0 && b.y1 > b.y0 + 1.0 && b.confidence > 0.0);
-    boxes.sort_by(|a, b| {
-        b.confidence
-            .partial_cmp(&a.confidence)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    boxes.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
 
     let mut kept: Vec<LayoutBox> = Vec::with_capacity(boxes.len());
     for candidate in boxes {
@@ -81,15 +77,9 @@ pub fn nms_layout_boxes(
         }
     }
 
-    // Sort top-to-bottom, then left-to-right for deterministic reading order.
-    kept.sort_by(|a, b| {
-        let y_diff = (a.y0 - b.y0).abs();
-        if y_diff < 8.0 {
-            a.x0.partial_cmp(&b.x0).unwrap_or(std::cmp::Ordering::Equal)
-        } else {
-            a.y0.partial_cmp(&b.y0).unwrap_or(std::cmp::Ordering::Equal)
-        }
-    });
+    // Strictly transitive reading-order sort: sort by y0, group visual rows within 8pt,
+    // then sort each row left-to-right by x0.
+    sort_by_visual_rows(&mut kept, |b| b.y0, |b| b.x0, |_| 8.0);
 
     kept
 }
@@ -97,11 +87,7 @@ pub fn nms_layout_boxes(
 /// Non-Maximum Suppression for detected OCR text-line boxes.
 pub fn nms_detection_boxes(mut boxes: Vec<DetectionBox>, iou_threshold: f64) -> Vec<DetectionBox> {
     boxes.retain(|b| b.x1 > b.x0 + 2.0 && b.y1 > b.y0 + 2.0);
-    boxes.sort_by(|a, b| {
-        b.confidence
-            .partial_cmp(&a.confidence)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    boxes.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
 
     let mut kept: Vec<DetectionBox> = Vec::with_capacity(boxes.len());
     for cand in boxes {
@@ -116,16 +102,55 @@ pub fn nms_detection_boxes(mut boxes: Vec<DetectionBox>, iou_threshold: f64) -> 
         }
     }
 
-    kept.sort_by(|a, b| {
-        let line_h = ((a.y1 - a.y0) + (b.y1 - b.y0)) * 0.25;
-        if (a.y0 - b.y0).abs() <= line_h.max(4.0) {
-            a.x0.partial_cmp(&b.x0).unwrap_or(std::cmp::Ordering::Equal)
-        } else {
-            a.y0.partial_cmp(&b.y0).unwrap_or(std::cmp::Ordering::Equal)
-        }
-    });
+    sort_by_visual_rows(
+        &mut kept,
+        |b| b.y0,
+        |b| b.x0,
+        |b| ((b.y1 - b.y0) * 0.5).max(4.0),
+    );
 
     kept
+}
+
+/// Strictly transitive top-to-bottom, left-to-right row-band sort (avoids non-transitive
+/// fuzzy `|y_a - y_b| < tol` comparators that violate Rust's total-order sort invariant).
+fn sort_by_visual_rows<T, Fy, Fx, Ftol>(items: &mut [T], y_of: Fy, x_of: Fx, tol_of: Ftol)
+where
+    Fy: Fn(&T) -> f64,
+    Fx: Fn(&T) -> f64,
+    Ftol: Fn(&T) -> f64,
+{
+    if items.len() <= 1 {
+        return;
+    }
+    items.sort_by(|a, b| {
+        y_of(a)
+            .total_cmp(&y_of(b))
+            .then_with(|| x_of(a).total_cmp(&x_of(b)))
+    });
+
+    let mut row_start = 0usize;
+    while row_start < items.len() {
+        let anchor_y = y_of(&items[row_start]);
+        let anchor_tol = tol_of(&items[row_start]);
+        let mut row_end = row_start + 1;
+        while row_end < items.len() {
+            let tol = anchor_tol.max(tol_of(&items[row_end]));
+            if (y_of(&items[row_end]) - anchor_y).abs() <= tol {
+                row_end += 1;
+            } else {
+                break;
+            }
+        }
+        if row_end - row_start > 1 {
+            items[row_start..row_end].sort_by(|a, b| {
+                x_of(a)
+                    .total_cmp(&x_of(b))
+                    .then_with(|| y_of(a).total_cmp(&y_of(b)))
+            });
+        }
+        row_start = row_end;
+    }
 }
 
 /// Parses object-detection style ONNX outputs (e.g., PP-DocLayout / RT-DETR / PicoDet / DocLayout-YOLO).
@@ -783,6 +808,23 @@ mod tests {
         assert_eq!(kept.len(), 2);
         assert_eq!(kept[0].confidence, 0.92);
         assert_eq!(kept[1].class_name, "table");
+    }
+
+    #[test]
+    fn test_nms_detection_boxes_staggered_y_never_violates_total_order() {
+        // Staggered staircase of Y coordinates that breaks non-transitive fuzzy comparators
+        let boxes: Vec<DetectionBox> = (0..30)
+            .map(|i| DetectionBox {
+                x0: (30 - i) as f64 * 20.0,
+                y0: i as f64 * 3.0,
+                x1: (30 - i) as f64 * 20.0 + 18.0,
+                y1: i as f64 * 3.0 + 16.0,
+                confidence: 0.9,
+                label: DetectionLabel::TextLine,
+            })
+            .collect();
+        let out = nms_detection_boxes(boxes, 0.40);
+        assert_eq!(out.len(), 30);
     }
 
     #[test]

@@ -50,6 +50,10 @@ output/
 tmp/
 *.tmp
 
+# ===== L3 Academic Paper Golden Corpus (downloaded on demand, never committed) =====
+tests/corpus/pdfs/
+tests/corpus/out/
+
 # ===== PDFium dynamic library =====
 # pdfium-render 下载的动态库不提交
 pdfium.dll
