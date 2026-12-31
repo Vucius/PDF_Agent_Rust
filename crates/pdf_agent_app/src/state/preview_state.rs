@@ -8,6 +8,9 @@ pub struct PreviewState {
     pub markdown_scroll_offset: f32,
     pub sync_enabled: bool,
     pub page_scope_only: bool,
+    /// When `false` (default), the right pane shows the unified full-width interactive
+    /// document blocks view; when `true`, it shows raw Markdown source.
+    pub show_raw_markdown: bool,
     pub zoom_level: f32,
     pub target_zoom_level: f32,
     pub zoom_tween: Tween,
@@ -37,6 +40,7 @@ impl Default for PreviewState {
             markdown_scroll_offset: 0.0,
             sync_enabled: true,
             page_scope_only: true,
+            show_raw_markdown: false,
             zoom_level: 1.0,
             target_zoom_level: 1.0,
             zoom_tween: Tween::settled(1.0),

@@ -41,22 +41,23 @@ pub fn view<'a>(
     );
     let left = column![left_content]
         .width(Length::FillPortion(1))
+        .height(Length::Fill)
         .padding(20);
 
     // Version History Controls (shared for right panel)
-    let mut undo_btn = button("Undo");
+    let mut undo_btn = button(text("Undo").size(12)).padding([5, 10]);
     if history_index > 0 {
         undo_btn = undo_btn.on_press(Message::UndoClicked);
     }
-    let mut redo_btn = button("Redo");
+    let mut redo_btn = button(text("Redo").size(12)).padding([5, 10]);
     if history_index + 1 < history_len {
         redo_btn = redo_btn.on_press(Message::RedoClicked);
     }
     let history_controls = row![
         undo_btn,
-        Space::with_width(10),
-        text(format!("Version {} / {}", history_index + 1, history_len)).size(14),
-        Space::with_width(10),
+        Space::with_width(6),
+        text(format!("v{} / {}", history_index + 1, history_len)).size(13),
+        Space::with_width(6),
         redo_btn,
     ]
     .align_items(iced::Alignment::Center);

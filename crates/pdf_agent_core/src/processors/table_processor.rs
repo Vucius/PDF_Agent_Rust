@@ -271,6 +271,19 @@ impl DocumentProcessor for TableProcessor {
                 }
                 merged_blocks.push(block);
             }
+
+            // Revert any standalone single-row heuristic table (e.g. a 1-row author list with
+            // wide gaps) that never merged into a real multi-row GFM table back to normal `Text`.
+            for block in &mut merged_blocks {
+                if block.block_type == BlockType::Table
+                    && !Self::is_already_markdown_table(&block.text)
+                    && block.lines.len() == 1
+                {
+                    block.block_type = BlockType::Text;
+                    block.text = block.lines[0].text();
+                }
+            }
+
             page.blocks = merged_blocks;
         }
         Ok(())

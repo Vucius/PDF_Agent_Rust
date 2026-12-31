@@ -88,7 +88,11 @@ impl DocumentProcessor for HeadingProcessor {
 
                 let trimmed_text = block.text.trim();
                 let char_count = trimmed_text.chars().count();
-                let is_short = char_count > 0 && char_count <= 60;
+                let alpha_count = trimmed_text
+                    .chars()
+                    .filter(|c| c.is_alphabetic())
+                    .count();
+                let is_short = (2..=60).contains(&char_count) && alpha_count >= 2;
                 let is_single_line = block.lines.len() <= 1 && !trimmed_text.contains('\n');
 
                 if is_short && is_single_line && !Self::ends_like_sentence(trimmed_text) {

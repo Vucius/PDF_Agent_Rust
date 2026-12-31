@@ -272,6 +272,14 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
             Command::none()
         }
 
+        Message::ToggleRightViewMode(show_raw) => {
+            app.preview.show_raw_markdown = show_raw;
+            if show_raw {
+                app.preview.is_direct_editing = false;
+            }
+            Command::none()
+        }
+
         Message::ToggleLogsClicked => {
             app.preview.show_logs = !app.preview.show_logs;
             Command::none()
@@ -340,6 +348,7 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
                 if let Some((next_id, target_page, ratio_y)) =
                     find_next_review_block(document, app.selected_block_id.as_deref())
                 {
+                    app.preview.show_raw_markdown = false;
                     app.selected_block_id = Some(next_id);
                     let cmd = sync_to_block_position(app, target_page, ratio_y);
                     refresh_pdf_overlay_handle(app);

@@ -52,6 +52,7 @@ pub enum Message {
     MarkdownScrolled(Viewport),
     ToggleSyncScroll,
     TogglePageMarkdownScope,
+    ToggleRightViewMode(bool),
     ToggleLogsClicked,
     ZoomInClicked,
     ZoomOutClicked,

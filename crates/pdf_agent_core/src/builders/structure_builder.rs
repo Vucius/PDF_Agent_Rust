@@ -102,8 +102,9 @@ impl StructureBuilder {
                 block.lines = block_lines;
                 if has_ocr_line {
                     block.confidence = block.confidence.min(min_line_conf);
-                    block.needs_review =
-                        block.needs_review || any_garbled || block.confidence < low_conf_threshold;
+                    let is_meaningful = block.text.trim().chars().count() >= 4;
+                    block.needs_review = any_garbled
+                        || (is_meaningful && (block.needs_review || block.confidence < low_conf_threshold));
                 } else {
                     // Pure native text blocks are high-confidence unless garbled or low-confidence table
                     let low_native_table =
@@ -119,6 +120,9 @@ impl StructureBuilder {
                 if block.text.trim().is_empty() {
                     block.text = format!("assets/p{}_img{}.png", page_idx + 1, next_image_seq);
                 }
+                // Cropped image figures are exported visually rather than OCR'd, so do not flood
+                // the text-review queue unless detection confidence is extremely low.
+                block.needs_review = block.confidence < 0.35;
                 blocks.push(block);
             }
         }

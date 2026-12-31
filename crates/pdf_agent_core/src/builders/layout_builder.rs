@@ -43,6 +43,18 @@ impl LayoutBuilder {
                         (block.bbox.y1 * sy).clamp(0.0, page_h),
                     );
                 }
+
+                // Drop tall, narrow rotated sidebar margin stamps (e.g., vertical arXiv watermarks
+                // sitting inside the outer 9% left/right page margins) so they never trigger wasted
+                // regional OCR or garbled low-confidence review blocks.
+                blocks.retain(|b| {
+                    let bw = b.bbox.width();
+                    let bh = b.bbox.height();
+                    let in_outer_margin =
+                        b.bbox.x1 <= page_w * 0.09 || b.bbox.x0 >= page_w * 0.91;
+                    let is_vertical_strip = bw > 0.0 && bw <= page_w * 0.07 && bh >= bw * 4.0;
+                    !(in_outer_margin && is_vertical_strip)
+                });
             }
         }
 
