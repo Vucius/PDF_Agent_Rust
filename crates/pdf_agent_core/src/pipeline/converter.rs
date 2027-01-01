@@ -125,13 +125,17 @@ impl PdfConverter {
             processor.process(&mut document, ctx)?;
         }
 
+        let mode = ctx.config.ocr_mode.trim().to_ascii_lowercase();
+        if !matches!(mode.as_str(), "never" | "vlm") {
+            super::formula_ocr::recognize_scans(&mut document, provider, ctx, cancel_token)?;
+        }
+
         // 3. Rendering according to configured output_format ("markdown" | "json" | "html")
         send_progress(PipelineStage::Rendering, total_pages);
         if cancel_token.is_cancelled() {
             return Err(Error::Cancelled);
         }
 
-        let mode = ctx.config.ocr_mode.trim().to_ascii_lowercase();
         if !matches!(mode.as_str(), "vlm" | "auto+vlm") {
             Self::ensure_content(&document)?;
         }
@@ -261,7 +265,8 @@ impl PdfConverter {
             replacement.extend(
                 std::mem::take(&mut page.blocks)
                     .into_iter()
-                    .filter(|b| b.block_type == crate::schema::block_type::BlockType::Image),
+                    .filter(|b| b.block_type == crate::schema::block_type::BlockType::Image
+                        || b.id.ends_with("_latex")),
             );
             page.blocks = replacement;
             modified = true;

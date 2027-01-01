@@ -200,6 +200,26 @@ fn test_encrypted_pdf_rejects_missing_or_wrong_password_and_unlocks() {
 }
 
 #[test]
+fn math_fixtures_have_no_native_text_layer() -> Result<(), Box<dyn std::error::Error>> {
+    if !require_pdfium_or_skip() {
+        return Ok(());
+    }
+    for (name, pages) in [
+        ("scanned_equation.pdf", 1),
+        ("scanned_calculus.pdf", 2),
+        ("scanned_low_res.pdf", 1),
+    ] {
+        let provider = PdfProvider::open(fixture_path(name))?;
+        assert_eq!(provider.page_count()?, pages);
+        for index in 0..pages {
+            assert!(provider.extract_native_text(index)?.is_empty(), "{name} page {index}");
+            assert!(provider.page_content_summary(index).is_some_and(|s| s.large_image_objects > 0));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn test_scanned_image_only_triggers_full_page_ocr_degrade() {
     if !require_pdfium_or_skip() {
         return;

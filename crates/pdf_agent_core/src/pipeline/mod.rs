@@ -1,5 +1,6 @@
 pub mod cancel_token;
 pub mod converter;
+mod formula_ocr;
 pub mod job_event;
 pub mod stage;
 pub mod cost_estimator;

@@ -31,6 +31,33 @@ pub const LIGHTWEIGHT_MODEL_ASSETS: &[ModelAssetSpec] = &[
     },
 ];
 
+// MIT-licensed Pix2Text-MFR. Keep encoder, decoder and vocabulary on the same revision.
+const FORMULA_ASSETS: &[ModelAssetSpec] = &[
+    ModelAssetSpec {
+        name: "Pix2Text-MFR encoder_model.onnx",
+        rel_path: "formula/encoder_model.onnx",
+        hf_path: "breezedeus/pix2text-mfr/resolve/bea257edb2653f2ae413b084f2ac0e8299d08df0/encoder_model.onnx",
+        sha256: "bd8d5c322792e9ec45793af5569e9748f82a3d728a9e00213dbfc56c1486f37d",
+    },
+    ModelAssetSpec {
+        name: "Pix2Text-MFR decoder_model.onnx",
+        rel_path: "formula/decoder_model.onnx",
+        hf_path: "breezedeus/pix2text-mfr/resolve/bea257edb2653f2ae413b084f2ac0e8299d08df0/decoder_model.onnx",
+        sha256: "fd0f92d7a012f3dae41e1ac79421aea0ea888b5a66cb3f9a004e424f82f3daed",
+    },
+    ModelAssetSpec {
+        name: "Pix2Text-MFR tokenizer.json",
+        rel_path: "formula/tokenizer.json",
+        hf_path: "breezedeus/pix2text-mfr/resolve/bea257edb2653f2ae413b084f2ac0e8299d08df0/tokenizer.json",
+        sha256: "3e2ab757277d22639bec28c9d7972e352d3d1dba223051fa674002dc5ab64df3",
+    },
+];
+
+pub fn formula_available(dir: &Path) -> bool {
+    std::env::var("PDF_AGENT_FORMULA_OCR").as_deref() != Ok("off")
+        && FORMULA_ASSETS.iter().all(|asset| dir.join(asset.rel_path).is_file())
+}
+
 const REC_INFERENCE_YML_HF_PATH: &str =
     "PaddlePaddle/PP-OCRv5_mobile_rec_onnx/resolve/main/inference.yml";
 const PPOCR_KEYS_REL_PATH: &str = "recognition/ppocr_keys.txt";
@@ -215,8 +242,7 @@ async fn download_and_verify_file(
     Ok(true)
 }
 
-/// Downloads and SHA-256 verifies all 4 lightweight Apache 2.0 ONNX assets (~25.1 MB total)
-/// into `target_dir`. Respects `HF_ENDPOINT` for optional Hugging Face mirrors.
+/// Prepare the base models and optional local mathematical expression recognizer.
 pub fn download_lightweight_models_cmd(target_dir: PathBuf) -> Command<Message> {
     Command::perform(prepare_models(target_dir), Message::DownloadModelsResult)
 }
@@ -236,12 +262,27 @@ pub async fn prepare_models(target_dir: PathBuf) -> Result<String, String> {
     let mut downloaded_count = 0usize;
     let mut verified_existing = 0usize;
 
-    for asset in LIGHTWEIGHT_MODEL_ASSETS {
+    let mut formula_status = "Formula OCR disabled.".to_owned();
+    let formula_enabled = std::env::var("PDF_AGENT_FORMULA_OCR").as_deref() != Ok("off");
+    let optional = if formula_enabled {
+        formula_status = "Pix2Text-MFR verified.".to_owned();
+        FORMULA_ASSETS
+    } else {
+        &[]
+    };
+    for asset in LIGHTWEIGHT_MODEL_ASSETS.iter().chain(optional) {
         let dest = target_dir.join(asset.rel_path);
         let url = format!("{}/{}", base_url, asset.hf_path);
-        let downloaded = download_and_verify_file(&client, &url, &dest, asset.sha256)
-            .await
-            .map_err(|e| format!("{} — {}", asset.name, e))?;
+        let downloaded = match download_and_verify_file(&client, &url, &dest, asset.sha256).await {
+            Ok(downloaded) => downloaded,
+            // Offline with only base models cached: a missing file prevents the
+            // recognizer from loading. Never ignore a failed check on an existing file.
+            Err(e) if asset.rel_path.starts_with("formula/") && !dest.exists() => {
+                formula_status = format!("Formula OCR unavailable, retaining crops. {}: {e}", asset.name);
+                break;
+            }
+            Err(e) => return Err(format!("{} — {}", asset.name, e)),
+        };
         if downloaded {
             downloaded_count += 1;
         } else {
@@ -296,7 +337,7 @@ pub async fn prepare_models(target_dir: PathBuf) -> Result<String, String> {
     }
 
     Ok(format!(
-        "Models ready in {} (downloaded: {}, already verified: {}).",
+        "Models ready in {} (downloaded: {}, already verified: {}). {formula_status}",
         target_dir.display(),
         downloaded_count,
         verified_existing

@@ -83,8 +83,10 @@ impl Application for App {
         }
         let recent_history = if smoke { Vec::new() } else { load_recent_history(15) };
         let startup = if smoke {
-            Command::perform(async {
-                PathBuf::from("crates/pdf_agent_pdf/tests/fixtures/scanned_image_only.pdf")
+            let math = crate::commands::model_download::formula_available(&runtime_readiness.models_dir);
+            Command::perform(async move {
+                let sample = if math { "scanned_equation.pdf" } else { "scanned_image_only.pdf" };
+                PathBuf::from("crates/pdf_agent_pdf/tests/fixtures").join(sample)
             }, Message::FileDropped)
         } else {
             Command::none()
@@ -149,10 +151,18 @@ impl Application for App {
                     return crate::update_handler::handle_message(self, Message::ConvertClicked);
                 }
                 Message::JobFinished { markdown, .. } => {
-                    if self.cached_pdf_handle.is_some() && markdown.contains("SCANNED DOCUMENT PAGE") {
-                        println!("GUI_SMOKE_OK preview + OCR + Markdown");
+                    let math = crate::commands::model_download::formula_available(&self.runtime_readiness.models_dir);
+                    let valid = if math {
+                        markdown.contains("SCANNED MATH NOTES")
+                            && markdown.contains(r"\frac{x^{2}+1}{x+3}")
+                            && markdown.contains("assets/p1_formula2.png")
                     } else {
-                        eprintln!("GUI smoke failed: missing preview or scanned title");
+                        markdown.contains("SCANNED DOCUMENT PAGE")
+                    };
+                    if self.cached_pdf_handle.is_some() && valid {
+                        println!("GUI_SMOKE_OK preview + OCR + Markdown (formula OCR: {math})");
+                    } else {
+                        eprintln!("GUI smoke failed: missing preview or expected scan content");
                     }
                     return iced::window::close(iced::window::Id::MAIN);
                 }

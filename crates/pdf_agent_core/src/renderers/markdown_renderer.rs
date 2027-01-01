@@ -67,6 +67,9 @@ impl DocumentRenderer for MarkdownRenderer {
                         BlockType::Equation => {
                             output.push_str(&format!("$$\n{}\n$$\n\n", block.text.trim()));
                         }
+                        BlockType::Image if block.id.ends_with("_formula_source") => {
+                            output.push_str(&format!("[Original formula]({})\n\n", block.text.trim()));
+                        }
                         BlockType::Image if block.is_scan_source() => {
                             output.push_str(&format!(
                                 "[Original scan, page {}]({})\n\n",

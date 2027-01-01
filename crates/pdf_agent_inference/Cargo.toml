@@ -7,6 +7,7 @@ edition = "2021"
 pdf_agent_core = { path = "../pdf_agent_core" }
 pdf_agent_pdf = { path = "../pdf_agent_pdf" }
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 image = { workspace = true }
 ort = { version = "2.0.0-rc.4", features = ["ndarray"] }

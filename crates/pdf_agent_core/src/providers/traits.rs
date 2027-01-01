@@ -235,7 +235,18 @@ pub trait DocumentProvider: Send + Sync {
 use crate::schema::block::Block;
 use std::sync::Arc;
 
+use crate::pipeline::cancel_token::CancelToken;
+
+/// A conversion-scoped recognizer for isolated mathematical expressions.
+pub trait FormulaRecognizer {
+    fn recognize(&mut self, image: &PageImage, cancel: &CancelToken) -> Result<Option<(String, f32)>>;
+}
+
 pub trait OcrProvider: Send + Sync {
+    fn formula_recognizer(&self) -> Result<Option<Box<dyn FormulaRecognizer>>> {
+        Ok(None)
+    }
+
     fn recognize_text(&self, page_image: &[u8], width: u32, height: u32) -> Result<Vec<Line>>;
 
     /// Batch OCR across multiple page/region images so ONNX implementations can keep
@@ -256,6 +267,11 @@ impl OcrService {
     pub fn new(provider: Arc<dyn OcrProvider>) -> Self {
         Self { provider }
     }
+
+    pub fn formula_recognizer(&self) -> Result<Option<Box<dyn FormulaRecognizer>>> {
+        self.provider.formula_recognizer()
+    }
+
     pub fn recognize_text(&self, page_image: &[u8], width: u32, height: u32) -> Result<Vec<Line>> {
         self.provider.recognize_text(page_image, width, height)
     }

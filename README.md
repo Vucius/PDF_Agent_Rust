@@ -1,12 +1,12 @@
 # PDF_Agent_Rust
 
-A high-performance, zero-Python cross-platform desktop **PDF → Markdown / JSON / HTML conversion & human-in-the-loop proofreading workbench** written in Rust. Built on a layered pipeline inspired by [Marker](https://github.com/VikParuchuri/marker) with an `iced 0.12` native desktop UI, it pairs native PDF extraction (PDFium C++ primary + `lopdf` fallback) with lightweight **Apache 2.0** ONNX models (`PP-DocLayout-S` + `PP-OCRv5_mobile`) and optional local block-level multimodal LLM patching.
+A high-performance, zero-Python cross-platform desktop **PDF → Markdown / JSON / HTML conversion & human-in-the-loop proofreading workbench** written in Rust. Built on a layered pipeline inspired by [Marker](https://github.com/VikParuchuri/marker) with an `iced 0.12` native desktop UI, it pairs native PDF extraction (PDFium C++ primary + `lopdf` fallback) with lightweight **Apache 2.0** ONNX models (`PP-DocLayout-S` + `PP-OCRv5_mobile`) local Pix2Text-MFR formula recognition and optional local block-level multimodal LLM patching.
 
 ## Features
 
 - **Hybrid Native + Regional OCR Pipeline** — Extracts native text with full CIDFont / ToUnicode CMap / CJK support via PDFium C++ (`lopdf` fallback) and normalizes Kangxi & CJK Radicals Supplement glyphs; a 3-gate `QualityChecker` (PUA/garbled ratio, line overlap, 96-DPI layout coverage) triggers full-page or **regional 192-DPI crop OCR** only where needed.
 - **Encrypted PDF Support** — Opens password-protected RC4/AES-128/AES-256 PDFs natively via PDFium (`--password` in CLI, in-memory password unlock prompt in the desktop app; passwords are never persisted to disk).
-- **Lightweight Apache 2.0 ONNX Stack (~25.1 MB Total) + One-Click Downloader** — Auto-discovers `PP-DocLayout-S` (4.69 MB FP32 PicoDet-S, also compatible with `PP-DocLayout-M`/`L`), `PP-OCRv5_mobile_det` (4.60 MB DBNet), `PP-OCRv5_mobile_rec` (15.77 MB SVTR CTC), and 18,383-token CJK+EN dictionary with staggered session unloading (`lazy_unload_ocr`). Includes a built-in **Settings → Download / Verify Lightweight Models** button with pure-Rust FIPS 180-4 SHA-256 verification, atomic `.part` writes, and optional `HF_ENDPOINT` mirror support.
+- **Lightweight Apache 2.0 ONNX Base (~25.1 MB) + One-Click Downloader** — Auto-discovers `PP-DocLayout-S` (4.69 MB FP32 PicoDet-S, also compatible with `PP-DocLayout-M`/`L`), `PP-OCRv5_mobile_det` (4.60 MB DBNet), `PP-OCRv5_mobile_rec` (15.77 MB SVTR CTC), and 18,383-token CJK+EN dictionary with staggered session unloading (`lazy_unload_ocr`). Includes a built-in **Settings → Download / Verify OCR + Math Models** button with pure-Rust FIPS 180-4 SHA-256 verification, atomic `.part` writes, and optional `HF_ENDPOINT` mirror support.
 - **11 Modular AST Processors + Real Figure Export** — Column-first recursive XY-Cut reading order (`OrderProcessor`), GFM table reconstruction (`TableProcessor`), cross-page table merging with continuation-header deduplication (`TableMergeProcessor`), repeating header/footer & page-number removal (`BlockRelabelProcessor`), structural document metadata stats (`LlmSimpleMetaProcessor`), relative font-size heading detection, equation unwrapping, multi-bullet list splitting, CJK/de-hyphenated line merge, and **automatic PNG cropping of detected `BlockType::Image` figures into `assets/`** alongside exported Markdown / HTML.
 - **Synchronized Dual-Pane Workbench** — Drag-and-drop PDF loading, multi-file **Batch PDFs** queue, **Recent Conversion History** reload, bidirectional PDF ↔ Markdown proportional scroll sync, `50%–250%` PDF zoom controls, page vs. full-doc Markdown scope toggle, live PDF bounding-box highlights (amber for `needs_review`, blue for selected block), one-click "Jump to Next Review Block", collapsible Activity Log panel, token cost estimate badge, window size persistence, and global shortcuts (`Cmd/Ctrl + O/S/Z/Y/+/-/0`).
 - **3-Tier Local Block Correction Loop**:
@@ -40,7 +40,7 @@ GitHub Actions continuously validates and packages **macOS (`arm64`)** and **Win
   - `PDF_Agent_Rust-<version>-windows-x64.zip` (`pdf_agent_app.exe` + `pdf_agent_cli.exe` + `pdfium.dll`)
   - `SHA256SUMS.txt` (published automatically to GitHub Releases on `v*` tags)
 
-After unzipping a release package, open **Settings → Download / Verify Lightweight Models (~25 MB, Apache 2.0)** to fetch and SHA-256 verify all 4 ONNX models automatically (set `HF_ENDPOINT` if using a mirror).
+After unzipping a release package, open **Settings → Download / Verify OCR + Math Models** to fetch and SHA-256 verify the base and formula assets (~143 MB) automatically (set `HF_ENDPOINT` if using a mirror).
 
 ## Prerequisites (Building from Source)
 
@@ -49,7 +49,7 @@ After unzipping a release package, open **Settings → Download / Verify Lightwe
   - macOS: `~/Library/Application Support/pdf-agent-rust/lib/libpdfium.dylib`
   - Windows: `%LOCALAPPDATA%\pdf-agent-rust\lib\pdfium.dll`
   - Linux: `~/.local/share/pdf-agent-rust/lib/libpdfium.so`
-- **Lightweight ONNX Models** (~25.1 MB total, Apache 2.0) — either download via the in-app Settings button or follow [models/README.md](models/README.md) for exact paths and SHA-256 checksums.
+- **ONNX Models** (~25 MB base, Apache 2.0, plus ~118 MB for math, MIT) — either download via the in-app Settings button or follow [models/README.md](models/README.md) for exact paths and SHA-256 checksums.
 
 ## Quick Start
 
@@ -58,9 +58,10 @@ After unzipping a release package, open **Settings → Download / Verify Lightwe
 Double-click `Start-PDF-Agent.cmd` in this checkout. This is a source launcher
 and requires the Rust MSVC toolchain, Visual C++ build tools, PowerShell, tar.exe
 and network access for the first build. It runs an incremental locked debug build,
-checks a pinned PDFium archive and DLL, and downloads the four SHA-256-verified
-model assets into `.pdf-agent-runtime/`. Startup opens the three ONNX sessions
-in sequence and checks the dictionary before launching the desktop app.
+checks a pinned PDFium archive and DLL, and downloads four base assets and
+three Pix2Text-MFR files into `.pdf-agent-runtime/` with SHA-256 verification.
+Startup opens the three base ONNX sessions in sequence and checks the dictionary.
+The formula encoder and decoder load only on demand during conversion.
 Verified downloads are reused. No permanent environment variables are set.
 
 The launcher selects its cache for this process. An explicit model directory saved
@@ -78,10 +79,10 @@ Run the same entry point from PowerShell for setup and diagnostics.
 ```
 
 Smoke opens an iced window, renders the first page of the scanned fixture,
-runs the normal conversion job, checks the recognized title in Markdown and
+runs the normal conversion job, checks the recognized title and, when installed, the math model's fraction in Markdown and
 closes. It skips saved settings, keyring access and history writes. Test also
 runs the workspace tests with mandatory PDFium. The optional paper directory
-adds seven CLI export checks using Python 3.9+ and a fresh target subdirectory.
+adds nine CLI export checks plus three image-only fallback checks using Python 3.9+ and a fresh target subdirectory.
 
 ### Equation recovery
 
@@ -91,18 +92,25 @@ Rows with a clear continuation or paired fraction definitions can be reconstruct
 as LaTeX `aligned` blocks. Ambiguous arrangements retain the original lines
 and a review marker. Check the source before relying on inferred symbols.
 
-General text OCR can omit exponents even at high confidence. For detected math
-with OCR spans, the Markdown export uses a PNG crop and retains the original
-spans in the JSON block for review. With full-page OCR, a page containing a large
-raster image and no native lines also receives an original-scan link. Keep the
-assets directory with the Markdown file. A scan link alone cannot pass the
-nonempty-document check. The full scan adds storage cost but allows comparison
-when the layout detector misses an equation. Arbitrary scanned formulas are not
-automatically transcribed to editable LaTeX.
+For image-only scans with detected display equations, the default local workflow
+runs [Pix2Text-MFR](https://huggingface.co/breezedeus/pix2text-mfr) on each formula
+crop. A successful transcription produces editable display math with a review
+marker, a link to the formula crop and a link to the original page. Keep the
+assets directory next to the Markdown file. JSON retains the general OCR spans
+on the source image. OCR-derived expressions always need review. High token
+confidence can still hide a sign error or a digit mistaken for a letter.
 
-The offline regression includes a raster-only synthetic math fixture with a
-fraction and a squared binomial. It verifies the two crop links, equation numbers
-and source scan, plus the order of selected IR3 derivations and fraction definitions.
+If the model is missing, decoding fails, the 256-token budget runs out, or the
+prediction fails confidence or structural checks, the crop stays visible inline.
+Set `PDF_AGENT_FORMULA_OCR=off` before startup to skip formula downloads and
+inference. The CLI reads the same cache and never downloads models itself.
+Inline math, handwritten notes and regions missed by layout detection can still
+require manual recovery from the page scan.
+
+The offline suite requires the math model. It checks eleven formula blocks
+against reference LaTeX on three raster-only PDFs, including a three-row
+derivation and four expressions compressed at 100 DPI, then disables math OCR and checks source images and labels.
+It also checks the order of selected native IR3 derivations.
 
 ### Build & Test
 

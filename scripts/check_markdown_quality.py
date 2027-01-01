@@ -19,19 +19,57 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def convert(cli, pdf, dest, page_count):
-    folder = dest / pdf.stem
+# Ground truth for raster-only PDFs. Ignore TeX spacing and delimiter sizing,
+# but compare all variables, signs, scripts, fraction groups and row boundaries.
+EXPECTED = {
+    "scanned_equation.pdf": [
+        r"f(x)=\frac{x^{2}+1}{x+3}",
+        r"(x+1)^{2}=x^{2}+2x+1.",
+    ],
+    # A 100 DPI scan compressed at JPEG quality 65.
+    "scanned_low_res.pdf": [
+        r"\Phi(x)=\frac{1}{\sqrt{2\pi}}{\int}_{-\infty}^{x}e^{-t^{2}/2}dt",
+        r"{\frac{d}{dx}}\mathrm{ln}(x^{2}+1)={\frac{2x}{x^{2}+1}}",
+        r"\sum_{n=0}^{\infty}r^{n}=\frac{1}{1-r}",
+        r"\bar{x}=\frac{1}{n}{\sum_{i=1}^{n}}x_{i}",
+    ],
+    "scanned_calculus.pdf": [
+        r"\int_{-\infty}^{\infty}e^{-x^{2}}dx=\sqrt{\pi}",
+        r"\sum_{k=1}^{\infty}\frac{1}{k^{2}}=\frac{\pi^{2}}{6}",
+        r"f^{\prime}(x)=\lim_{h\to0}\frac{f(x+h)-f(x)}{h}",
+        r"x=\frac{-b\pm\sqrt{b^{2}-4ac}}{2a}",
+        r"\begin{aligned}{F(t)=}&{{}\int_{0}^{t}(x+1)^{2}dx}\\"
+        r"{=}&{{}\int_{0}^{t}(x^{2}+2x+1)dx}\\"
+        r"{=}&{{}\frac{t^{3}}{3}+t^{2}+t}\\\end{aligned}",
+    ],
+}
+
+
+def check_formulas(pdf, text):
+    expressions = re.findall(r"\$\$\n(.*?)\n\$\$", text, re.S)
+    actual = [re.sub(r"\\(?:left|right|!|,)|\s", "", s) for s in expressions]
+    require(actual == EXPECTED[pdf.name], f"{pdf}: unexpected LaTeX {actual}")
+    require(text.count("[Original formula]") == len(actual), f"{pdf}: missing source crops")
+    require("x2 + 1 f" not in text, f"{pdf}: flat OCR presented as math")
+    print(f"{pdf.name}: {len(actual)} formula blocks matched", flush=True)
+
+
+def convert(cli, pdf, dest, page_count, fallback=False):
+    env = os.environ.copy()
+    if fallback:
+        env["PDF_AGENT_FORMULA_OCR"] = "off"
+    folder = dest / (pdf.stem + ("_fallback" if fallback else ""))
     folder.mkdir()
     output = folder / (pdf.stem + ".md")
     subprocess.run([cli, "--input", pdf, "--output", output, "--ocr-mode", "auto"],
-                   cwd=ROOT, check=True)
+                   cwd=ROOT, check=True, env=env)
     text = output.read_text(encoding="utf-8")
     pages = re.split(r"(?m)^<!-- Page (\d+) -->$", text)
     require(pages[1::2] == [str(i+1) for i in range(page_count)], f"{pdf}: page sequence")
     for index, body in enumerate(pages[2::2], 1):
         body = re.sub(r"<!--.*?-->", "", body, flags=re.S)
         require(body.strip(), f"{pdf}: empty page {index}")
-    images = re.findall(r"(?:!\[Image\]|\[Original scan, page \d+\])\((assets/[^)]+)\)", text)
+    images = re.findall(r"(?:!\[Image\]|\[Original formula\]|\[Original scan, page \d+\])\((assets/[^)]+)\)", text)
     for name in images:
         with (folder / name).open("rb") as image:
             require(image.read(8) == b"\x89PNG\r\n\x1a\n", f"{pdf}: invalid {name}")
@@ -52,8 +90,14 @@ def main():
         (FIXTURES / "embedded_figure.pdf", 1, ["![Image](assets/"]),
         (FIXTURES / "scanned_image_only.pdf", 1, ["SCANNED DOCUMENT PAGE"]),
         (FIXTURES / "scanned_equation.pdf", 1, [
-            "SCANNED MATH NOTES", "![Image](assets/p1_formula1.png)", "(1)",
-            "![Image](assets/p1_formula2.png)", "(2)", "[Original scan, page 1](assets/p1_scan.png)"]),
+            "SCANNED MATH NOTES", "[Original formula](assets/p1_formula1.png)", "(1)",
+            "[Original formula](assets/p1_formula2.png)", "(2)", "[Original scan, page 1](assets/p1_scan.png)"]),
+        (FIXTURES / "scanned_low_res.pdf", 1, [
+            "p1_formula1.png", "(1)", "p1_formula2.png", "(2)", "p1_formula3.png", "(3)",
+            "p1_formula4.png", "(4)", "p1_scan.png"]),
+        (FIXTURES / "scanned_calculus.pdf", 2, [
+            "p1_formula1.png", "(1)", "p1_formula2.png", "(2)", "p1_formula3.png", "(3)",
+            "p1_formula4.png", "(4)", "p1_scan.png", "p2_formula1.png", "p2_scan.png"]),
         (FIXTURES / "two_col_and_table.pdf", 1, [
             "LEFT_COL_SECOND_SENTENCE", "RIGHT_COL_FIRST_SENTENCE",
             "| Component | Backend | License |"]),
@@ -76,8 +120,15 @@ def main():
         text = convert(args.cli.resolve(), pdf.resolve(), args.output.resolve(), count)
         if pdf.name == "scanned_image_only.pdf":
             require("[Original scan, page 1](assets/p1_scan.png)" in text, "Missing full scan link")
-        if pdf.name == "scanned_equation.pdf":
-            require("$$" not in text and "x2 + 1 f" not in text, "flat OCR presented as math")
+        if pdf.name in EXPECTED:
+            check_formulas(pdf, text)
+            fallback = convert(args.cli.resolve(), pdf.resolve(), args.output.resolve(), count, fallback=True)
+            require("$$" not in fallback and "x2 + 1 f" not in fallback, "flat OCR presented as math")
+            require(fallback.count("![Image](assets/") == len(EXPECTED[pdf.name]),
+                    f"{pdf}: incorrect fallback crop count")
+            for marker in markers:
+                require(marker.replace("[Original formula]", "![Image]") in fallback,
+                        f"{pdf}: missing fallback marker {marker}")
         if pdf.name == "ir3.pdf":
             groups = re.findall(r"\\begin\{aligned\}(.*?)\\end\{aligned\}", text, re.S)
             require(len(groups) == text.count(r"\begin{aligned}") == text.count(r"\end{aligned}"),
@@ -89,7 +140,7 @@ def main():
             pos = text.find(marker, offset)
             require(pos >= 0, f"{pdf}: missing or out of order: {marker}")
             offset = pos + len(marker)
-    print("All seven Markdown regression samples passed.")
+    print(f"All {len(samples)} Markdown regression samples and {len(EXPECTED)} fallback checks passed.")
 
 
 if __name__ == "__main__":

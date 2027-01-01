@@ -3700,6 +3700,7 @@ dependencies = [
  "pdf_agent_core",
  "pdf_agent_pdf",
  "serde",
+ "serde_json",
  "thiserror 1.0.69",
 ]
 

@@ -2,7 +2,7 @@
 
 Do **not** commit binary `.onnx`, `.onnx.data`, or platform PDFium libraries (`.dylib` / `.dll` / `.so`) into Git.
 
-> **Deprecation Note**: Legacy `convert_models.py` (which exported Surya v1 1.1 GB encoder-decoder weights) is kept only for historical reference and is no longer used. The active pipeline uses official **Apache 2.0** lightweight ONNX models (~25 MB total).
+> **Deprecation Note**: Legacy `convert_models.py` (which exported Surya v1 1.1 GB encoder-decoder weights) is kept only for historical reference and is no longer used. Base OCR uses **Apache 2.0** lightweight ONNX models (~25 MB). Local formula recognition uses **MIT** Pix2Text-MFR (~118 MB).
 
 ## 1. Model Directory Resolution Order
 
@@ -26,6 +26,26 @@ Do **not** commit binary `.onnx`, `.onnx.data`, or platform PDFium libraries (`.
 | CTC Text Recognition | `recognition/pp_ocrv5_rec.onnx` | 15.77 MB | `PaddlePaddle/PP-OCRv5_mobile_rec_onnx` (`inference.onnx`, SVTR-LCNet) | `da72dc72ca4dc220df0dfde68c1dedc31c58d3e76a25871122e5056227d50092` |
 | Character Dictionary | `recognition/ppocr_keys.txt` | 73 KB | Extracted from `PP-OCRv5_mobile_rec_onnx/inference.yml` (`character_dict`, 18,383 tokens) | `d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b` |
 
+### Formula recognition on raster-only scans
+
+The launcher and Settings downloader pin [Pix2Text-MFR](https://huggingface.co/breezedeus/pix2text-mfr)
+to revision `bea257edb2653f2ae413b084f2ac0e8299d08df0`. Use the same revision for all three files.
+
+| File under the models directory | SHA-256 |
+| --- | --- |
+| [`formula/encoder_model.onnx`](https://huggingface.co/breezedeus/pix2text-mfr/resolve/bea257edb2653f2ae413b084f2ac0e8299d08df0/encoder_model.onnx) | `bd8d5c322792e9ec45793af5569e9748f82a3d728a9e00213dbfc56c1486f37d` |
+| [`formula/decoder_model.onnx`](https://huggingface.co/breezedeus/pix2text-mfr/resolve/bea257edb2653f2ae413b084f2ac0e8299d08df0/decoder_model.onnx) | `fd0f92d7a012f3dae41e1ac79421aea0ea888b5a66cb3f9a004e424f82f3daed` |
+| [`formula/tokenizer.json`](https://huggingface.co/breezedeus/pix2text-mfr/resolve/bea257edb2653f2ae413b084f2ac0e8299d08df0/tokenizer.json) | `3e2ab757277d22639bec28c9d7972e352d3d1dba223051fa674002dc5ab64df3` |
+
+Set `PDF_AGENT_FORMULA_OCR=off` to opt out of download and inference.
+If the optional files are missing offline, base OCR can still run. The CLI
+uses installed files directly. Use the launcher or Settings to verify their
+checksums. The encoder accepts a bicubic 384×384 RGB crop normalized to
+[-1, 1] in NCHW order. The decoder consumes the complete token prefix and
+encoder hidden states. Decoding is bounded to 256 steps per region. A geometric
+mean token probability below 0.85 triggers image fallback. This score is not
+a calibrated estimate of mathematical correctness.
+
 ### Input / Output Conventions
 
 - **`PP-DocLayout-S` / `M`** (2-input PicoDet-GFL): `image` `[1, 3, 480, 480]` (or `640×640`) ImageNet RGB + `scale_factor` `[1, 2]` → `[N, 6]` (`class_id, score, x0, y0, x1, y1`)
@@ -46,4 +66,4 @@ Sessions are staggered and unloaded on demand when `lazy_unload_ocr = true` so L
    - **Linux**: `~/.local/share/pdf-agent-rust/lib/libpdfium.so`
 4. System library search paths (`/opt/homebrew/lib`, `/usr/local/lib`, etc.)
 
-You can verify live readiness of PDFium and all 4 ONNX assets directly inside the Desktop App **Settings → Local Runtime & Models Status** panel.
+You can check PDFium and model file availability directly inside the Desktop App **Settings → Local Runtime & Models Status** panel.

@@ -128,6 +128,7 @@ impl StructureBuilder {
             } else if matches!(block.block_type, BlockType::Image | BlockType::Table | BlockType::Equation) {
                 // An empty OCR result must not remove a detected formula/table.
                 // Preserve the original region via the existing image exporter.
+                let kind = if block.block_type == BlockType::Equation { "formula" } else { "img" };
                 let fallback = block.block_type != BlockType::Image;
                 if fallback {
                     block.block_type = BlockType::Image;
@@ -137,7 +138,7 @@ impl StructureBuilder {
                 next_block_seq += 1;
                 next_image_seq += 1;
                 if block.text.trim().is_empty() {
-                    block.text = format!("assets/p{}_img{}.png", page_idx + 1, next_image_seq);
+                    block.text = format!("assets/p{}_{kind}{}.png", page_idx + 1, next_image_seq);
                 }
                 // Cropped image figures are exported visually rather than OCR'd, so do not flood
                 // the text-review queue unless detection confidence is extremely low.
@@ -384,7 +385,7 @@ mod tests {
         let blocks = StructureBuilder.build_structure(2, layout, vec![]);
         assert_eq!(blocks.len(), 2);
         assert!(blocks.iter().all(|b| b.needs_review && b.block_type == BlockType::Image));
-        assert_eq!(blocks[0].text, "assets/p3_img1.png");
+        assert_eq!(blocks[0].text, "assets/p3_formula1.png");
         assert_eq!(blocks[1].text, "assets/p3_img2.png");
     }
 

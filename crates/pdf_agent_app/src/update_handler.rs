@@ -952,7 +952,7 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
 
             app.preview.is_downloading_models = true;
             app.preview.model_download_status = Some(format!(
-                "Downloading & verifying lightweight Apache 2.0 ONNX models (~25 MB) into {}...",
+                "Downloading & verifying OCR + math models (~143 MB) into {}...",
                 target_dir.display()
             ));
             crate::commands::model_download::download_lightweight_models_cmd(target_dir)

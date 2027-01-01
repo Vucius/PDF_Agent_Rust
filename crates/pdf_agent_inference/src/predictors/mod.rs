@@ -1,3 +1,4 @@
+mod formula;
 pub mod layout_predictor;
 pub mod ocr_predictor;
 pub mod detection_predictor;

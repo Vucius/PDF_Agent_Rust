@@ -2,7 +2,7 @@ use crate::image_preprocess::{crop_region_rgb, decode_page_image};
 use crate::model_manager::ModelManager;
 use crate::predictors::{DetectionPredictor, RecognitionPredictor};
 use pdf_agent_core::config::ModelConfig;
-use pdf_agent_core::providers::traits::OcrProvider;
+use pdf_agent_core::providers::traits::{FormulaRecognizer, OcrProvider};
 use pdf_agent_core::schema::bbox::BBox;
 use pdf_agent_core::schema::char::Char;
 use pdf_agent_core::schema::line::Line;
@@ -45,6 +45,14 @@ impl Default for OcrPredictor {
 }
 
 impl OcrProvider for OcrPredictor {
+    fn formula_recognizer(&self) -> pdf_agent_core::Result<Option<Box<dyn FormulaRecognizer>>> {
+        let dir = self.manager.models_dir().join("formula");
+        if !dir.is_dir() || std::env::var("PDF_AGENT_FORMULA_OCR").as_deref() == Ok("off") {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(super::formula::Pix2Text::load(&dir)?)))
+    }
+
     fn recognize_text(
         &self,
         page_image: &[u8],
