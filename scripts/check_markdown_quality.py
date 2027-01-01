@@ -31,7 +31,7 @@ def convert(cli, pdf, dest, page_count):
     for index, body in enumerate(pages[2::2], 1):
         body = re.sub(r"<!--.*?-->", "", body, flags=re.S)
         require(body.strip(), f"{pdf}: empty page {index}")
-    images = re.findall(r"!\[Image\]\((assets/[^)]+)\)", text)
+    images = re.findall(r"(?:!\[Image\]|\[Original scan, page \d+\])\((assets/[^)]+)\)", text)
     for name in images:
         with (folder / name).open("rb") as image:
             require(image.read(8) == b"\x89PNG\r\n\x1a\n", f"{pdf}: invalid {name}")
@@ -51,6 +51,9 @@ def main():
         (FIXTURES / "digital_article.pdf", 2, ["DIGITAL_PAGE_TWO_OK"]),
         (FIXTURES / "embedded_figure.pdf", 1, ["![Image](assets/"]),
         (FIXTURES / "scanned_image_only.pdf", 1, ["SCANNED DOCUMENT PAGE"]),
+        (FIXTURES / "scanned_equation.pdf", 1, [
+            "SCANNED MATH NOTES", "![Image](assets/p1_formula1.png)", "(1)",
+            "![Image](assets/p1_formula2.png)", "(2)", "[Original scan, page 1](assets/p1_scan.png)"]),
         (FIXTURES / "two_col_and_table.pdf", 1, [
             "LEFT_COL_SECOND_SENTENCE", "RIGHT_COL_FIRST_SENTENCE",
             "| Component | Backend | License |"]),
@@ -62,16 +65,31 @@ def main():
             r"\kappa_{\infty} (A) = \| A^{-1} \|_{\infty}",
             r"\widehat{d}_{i} = (I + u_{s} E_{i} )d_{i}",
             r"b - A\widehat{x}_{i}",
-            r"\widehat{x}_{i+1} = \widehat{x}_{i} + \widehat{d}_{i}"]),
+            r"\begin{aligned}", r"&= u_{s} E_{i} A^{-1}", r"\end{aligned}",
+            r"\gamma^{r}_{p}", r"\quad (3.5)",
+            r"\widehat{x}_{i+1} = \widehat{x}_{i} + \widehat{d}_{i}",
+            r"\quad (3.7)",
+            r"&\quad + u_{s} \frac{c_{1} \kappa_{\infty} (A) + c_{2}}{1 - c_{1} \kappa_{\infty} (A)u_{s}}",
+            r"\alpha_{i} &=", r"\beta_{i} &="]),
     ]
     for pdf, count, markers in samples:
         text = convert(args.cli.resolve(), pdf.resolve(), args.output.resolve(), count)
+        if pdf.name == "scanned_image_only.pdf":
+            require("[Original scan, page 1](assets/p1_scan.png)" in text, "Missing full scan link")
+        if pdf.name == "scanned_equation.pdf":
+            require("$$" not in text and "x2 + 1 f" not in text, "flat OCR presented as math")
+        if pdf.name == "ir3.pdf":
+            groups = re.findall(r"\\begin\{aligned\}(.*?)\\end\{aligned\}", text, re.S)
+            require(len(groups) == text.count(r"\begin{aligned}") == text.count(r"\end{aligned}"),
+                    "Unbalanced alignment markers")
+            require(any(group.count(r"\frac{") >= 3 and group.count("&") >= 5 for group in groups),
+                    "Missing multi-step derivation with three fractions")
         offset = 0
         for marker in markers:
             pos = text.find(marker, offset)
             require(pos >= 0, f"{pdf}: missing or out of order: {marker}")
             offset = pos + len(marker)
-    print("All six Markdown regression samples passed.")
+    print("All seven Markdown regression samples passed.")
 
 
 if __name__ == "__main__":

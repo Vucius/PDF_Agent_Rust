@@ -25,7 +25,9 @@ impl DocumentProcessor for LlmSimpleMetaProcessor {
 
         for page in &document.pages {
             for block in &page.blocks {
-                if block.block_type == BlockType::Unknown && block.text.trim().is_empty() {
+                if block.is_scan_source()
+                    || (block.block_type == BlockType::Unknown && block.text.trim().is_empty())
+                {
                     continue;
                 }
                 block_count += 1;

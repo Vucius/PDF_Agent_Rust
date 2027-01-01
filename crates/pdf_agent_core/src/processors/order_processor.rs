@@ -9,6 +9,41 @@ use crate::schema::document::Document;
 pub struct OrderProcessor;
 
 impl OrderProcessor {
+    // XY-cut can interpret right-margin equation numbers as a separate
+    // column. Only move a number if one scan crop clearly matches its row.
+    fn attach_scan_labels(blocks: &mut Vec<Block>) {
+        let mut index = 0;
+        while index < blocks.len() {
+            let block = &blocks[index];
+            let is_label = block.block_type == crate::schema::BlockType::Text
+                && block
+                    .text
+                    .trim()
+                    .strip_prefix('(')
+                    .and_then(|s| s.strip_suffix(')'))
+                    .is_some_and(|s| {
+                        s.starts_with(|c: char| c.is_ascii_digit())
+                            && s.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    });
+            if is_label {
+                let mid = (block.bbox.y0 + block.bbox.y1) * 0.5;
+                let mut matches = blocks.iter().enumerate().filter(|(_, formula)| {
+                    formula.block_type == crate::schema::BlockType::Image
+                        && formula.text.contains("_formula")
+                        && formula.bbox.x1 < block.bbox.x0
+                        && (formula.bbox.y0..=formula.bbox.y1).contains(&mid)
+                });
+                if let (Some((pos, _)), None) = (matches.next(), matches.next()) {
+                    if pos + 1 < index {
+                        let label = blocks.remove(index);
+                        blocks.insert(pos + 1, label);
+                    }
+                }
+            }
+            index += 1;
+        }
+    }
+
     fn xy_cut_order(mut blocks: Vec<Block>, depth: usize) -> Vec<Block> {
         if blocks.len() <= 1 || depth >= 10 {
             Self::sort_leaf(&mut blocks);
@@ -198,8 +233,12 @@ impl DocumentProcessor for OrderProcessor {
 
     fn process(&self, document: &mut Document, _ctx: &PipelineContext) -> Result<()> {
         for page in &mut document.pages {
-            let blocks = std::mem::take(&mut page.blocks);
+            let (sources, blocks): (Vec<_>, Vec<_>) = std::mem::take(&mut page.blocks)
+                .into_iter()
+                .partition(Block::is_scan_source);
             page.blocks = Self::xy_cut_order(blocks, 0);
+            Self::attach_scan_labels(&mut page.blocks);
+            page.blocks.extend(sources);
         }
         Ok(())
     }

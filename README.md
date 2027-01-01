@@ -81,16 +81,28 @@ Smoke opens an iced window, renders the first page of the scanned fixture,
 runs the normal conversion job, checks the recognized title in Markdown and
 closes. It skips saved settings, keyring access and history writes. Test also
 runs the workspace tests with mandatory PDFium. The optional paper directory
-adds six CLI export checks using Python 3.9+ and a fresh target subdirectory.
+adds seven CLI export checks using Python 3.9+ and a fresh target subdirectory.
 
 ### Equation recovery
 
-Native glyph positions support adjacent indices, signed exponents, paired limits,
-postfix hats, common stacked fractions and split lines on a shared baseline.
-Existing explicit LaTeX is preserved. This is a geometric recognizer. It cannot
-reliably transcribe arbitrary raster math, matrices or nested fractions. Review
-ambiguous output against the original PDF. An empty detected formula region is
-retained as a PNG when rendering is available.
+Native glyph positions support adjacent indices, signed exponents, paired
+limits (including two glyphs in one span), postfix hats and stacked fractions.
+Rows with a clear continuation or paired fraction definitions can be reconstructed
+as LaTeX `aligned` blocks. Ambiguous arrangements retain the original lines
+and a review marker. Check the source before relying on inferred symbols.
+
+General text OCR can omit exponents even at high confidence. For detected math
+with OCR spans, the Markdown export uses a PNG crop and retains the original
+spans in the JSON block for review. With full-page OCR, a page containing a large
+raster image and no native lines also receives an original-scan link. Keep the
+assets directory with the Markdown file. A scan link alone cannot pass the
+nonempty-document check. The full scan adds storage cost but allows comparison
+when the layout detector misses an equation. Arbitrary scanned formulas are not
+automatically transcribed to editable LaTeX.
+
+The offline regression includes a raster-only synthetic math fixture with a
+fraction and a squared binomial. It verifies the two crop links, equation numbers
+and source scan, plus the order of selected IR3 derivations and fraction definitions.
 
 ### Build & Test
 
@@ -109,7 +121,7 @@ Use local auto mode first. Install PDFium and the four verified assets described
 [models/README.md](models/README.md). Without PDFium the fallback can lose word
 spacing and cannot render OCR crops. No cloud provider is needed for these checks.
 
-Run the geometry tests without models, then exercise the CLI with the four repository
+Run the geometry tests without models, then exercise the CLI with the five repository
 fixtures and two external papers. In PowerShell, with the standard model and library
 paths configured, run the following from the repository root. The final command needs
 Python 3.9+ with only the standard library. Supply a new output directory on every run.

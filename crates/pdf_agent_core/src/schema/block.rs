@@ -39,6 +39,10 @@ impl Block {
         }
     }
 
+    pub fn is_scan_source(&self) -> bool {
+        self.block_type == BlockType::Image && self.id.ends_with("_scan_source")
+    }
+
     pub fn with_confidence(mut self, confidence: f32) -> Self {
         self.confidence = confidence.clamp(0.0, 1.0);
         self

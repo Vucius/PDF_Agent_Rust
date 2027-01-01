@@ -112,6 +112,18 @@ impl StructureBuilder {
                     block.confidence = if any_garbled { 0.30 } else { 1.0 };
                     block.needs_review = any_garbled || low_native_table;
                 }
+                // General text OCR flattens fractions and drops superscripts even
+                // at high confidence. Keep the original spans for JSON and review.
+                if has_ocr_line && block.block_type == BlockType::Equation {
+                    block.bbox = block
+                        .lines
+                        .iter()
+                        .fold(block.bbox, |b, line| b.merge(&line.bbox));
+                    block.block_type = BlockType::Image;
+                    block.needs_review = true;
+                    next_image_seq += 1;
+                    block.text = format!("assets/p{}_formula{}.png", page_idx + 1, next_image_seq);
+                }
                 blocks.push(block);
             } else if matches!(block.block_type, BlockType::Image | BlockType::Table | BlockType::Equation) {
                 // An empty OCR result must not remove a detected formula/table.
@@ -336,6 +348,31 @@ impl StructureBuilder {
 mod tests {
     use super::*;
     use crate::schema::bbox::BBox;
+
+    #[test]
+    fn high_confidence_ocr_never_overwrites_scanned_math() {
+        let bounds = BBox::new(10., 10., 200., 40.);
+        let layout = Block::new(
+            "eq".into(),
+            bounds,
+            BlockType::Equation,
+            String::new(),
+            vec![],
+        );
+        let ocr = crate::schema::span::Span::new(
+            "x2 = y".into(),
+            "OCR(conf=0.99)".into(),
+            12.,
+            bounds,
+            vec![],
+        );
+        let blocks =
+            StructureBuilder.build_structure(0, vec![layout], vec![Line::new(vec![ocr], bounds)]);
+        assert_eq!(blocks[0].block_type, BlockType::Image);
+        assert_eq!(blocks[0].text, "assets/p1_formula1.png");
+        assert_eq!(blocks[0].lines[0].text(), "x2 = y");
+        assert!(blocks[0].needs_review);
+    }
 
     #[test]
     fn missing_equation_and_table_text_keep_original_regions() {

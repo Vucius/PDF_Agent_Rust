@@ -15,7 +15,7 @@ impl DocumentRenderer for MarkdownRenderer {
         for page in &document.pages {
             output.push_str(&format!("<!-- Page {} -->\n\n", page.index + 1));
 
-            if page.blocks.iter().all(|b| b.text.trim().is_empty()) {
+            if page.blocks.iter().all(|b| b.is_scan_source() || b.text.trim().is_empty()) {
                 output.push_str("<!-- No content extracted on this page. Check source or OCR. -->\n\n");
             }
             let mut in_list = false;
@@ -66,6 +66,13 @@ impl DocumentRenderer for MarkdownRenderer {
                         }
                         BlockType::Equation => {
                             output.push_str(&format!("$$\n{}\n$$\n\n", block.text.trim()));
+                        }
+                        BlockType::Image if block.is_scan_source() => {
+                            output.push_str(&format!(
+                                "[Original scan, page {}]({})\n\n",
+                                page.index + 1,
+                                block.text
+                            ));
                         }
                         BlockType::Image => {
                             output.push_str(&format!("![Image]({})\n\n", block.text.trim()));

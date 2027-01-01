@@ -47,7 +47,12 @@ impl PdfConverter {
     }
 
     fn ensure_content(document: &crate::schema::document::Document) -> Result<()> {
-        if document.pages.iter().flat_map(|p| &p.blocks).any(|b| !b.text.trim().is_empty()) {
+        if document
+            .pages
+            .iter()
+            .flat_map(|p| &p.blocks)
+            .any(|b| !b.is_scan_source() && !b.text.trim().is_empty())
+        {
             return Ok(());
         }
         Err(Error::Inference(
@@ -194,9 +199,12 @@ impl PdfConverter {
             let needs_vlm = if mode == "vlm" {
                 true
             } else {
-                let total_blocks = page.blocks.len();
+                let total_blocks = page.blocks.iter().filter(|b| !b.is_scan_source()).count();
                 let review_blocks = page.blocks.iter().filter(|b| b.needs_review).count();
-                let has_text = page.blocks.iter().any(|b| !b.text.trim().is_empty());
+                let has_text = page
+                    .blocks
+                    .iter()
+                    .any(|b| !b.is_scan_source() && !b.text.trim().is_empty());
                 !has_text || (total_blocks > 0 && review_blocks * 2 >= total_blocks)
             };
 
@@ -248,7 +256,14 @@ impl PdfConverter {
                 }
                 continue;
             }
-            page.blocks = parsed;
+            // A page transcription cannot replace source images or audit crops.
+            let mut replacement = parsed;
+            replacement.extend(
+                std::mem::take(&mut page.blocks)
+                    .into_iter()
+                    .filter(|b| b.block_type == crate::schema::block_type::BlockType::Image),
+            );
+            page.blocks = replacement;
             modified = true;
         }
 
@@ -401,6 +416,17 @@ mod tests {
         fn page_count(&self) -> Result<usize> {
             Ok(1)
         }
+        fn page_content_summary(
+            &self,
+            _: usize,
+        ) -> Option<crate::providers::traits::PageContentSummary> {
+            Some(crate::providers::traits::PageContentSummary {
+                large_image_objects: 1,
+                image_objects: 1,
+                path_objects: 0,
+                form_objects: 0,
+            })
+        }
         fn page_size(&self, _page_index: usize) -> Result<(f64, f64)> {
             Ok((600.0, 800.0))
         }
@@ -445,6 +471,28 @@ mod tests {
         async fn complete_json(&self, _request: LlmRequest) -> Result<serde_json::Value> {
             Ok(serde_json::json!({}))
         }
+    }
+
+    #[tokio::test]
+    async fn automatic_vision_retains_source_link_after_replacing_scan_text() {
+        let mut cfg = crate::config::PipelineConfig {
+            ocr_mode: "auto+vlm".into(),
+            ..Default::default()
+        };
+        cfg.llm.provider = "ollama".into();
+        let mut registry = ServiceRegistry::new();
+        registry.register(Arc::new(LlmServiceWrapper::new(Arc::new(StubVlmService))));
+        let ctx = PipelineContext::new(cfg, registry);
+        let (md, _) = PdfConverter::new()
+            .convert("scan", &DummyPngProvider, &ctx, &CancelToken::new(), None)
+            .await
+            .unwrap();
+        assert!(md.contains("E = mc^2"));
+        assert_eq!(
+            md.matches("[Original scan, page 1](assets/p1_scan.png)")
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]

@@ -32,6 +32,7 @@ struct PendingPage {
     layout_blocks: Vec<Block>,
     lines: Vec<Line>,
     need_full_ocr: bool,
+    scan_source: bool,
     regional_boxes: Vec<BBox>,
 }
 
@@ -172,7 +173,17 @@ impl TextDocumentBuilder {
                         }
                     };
 
+                let scan_source = need_full_ocr
+                    && native_lines.is_empty()
+                    && provider
+                        .page_content_summary(page_idx)
+                        .is_some_and(|s| s.large_image_objects > 0)
+                    && (ocr_mode != "always"
+                        || provider
+                            .extract_native_text(page_idx)
+                            .is_ok_and(|lines| lines.is_empty()));
                 pending_pages.push(PendingPage {
+                    scan_source,
                     page_idx,
                     width,
                     height,
@@ -271,12 +282,23 @@ impl TextDocumentBuilder {
             // Stage 3: Group lines and assemble structured blocks for each page in the chunk
             for p in pending_pages {
                 let grouped = line_builder.group_lines(p.lines);
-                let blocks = structure_builder.build_structure_with_threshold(
+                let mut blocks = structure_builder.build_structure_with_threshold(
                     p.page_idx,
                     p.layout_blocks,
                     grouped,
                     low_conf_thresh,
                 );
+                // An unrecognized formula may not have a layout block at all.
+                // Keep a link to the full scan without counting it as OCR text.
+                if p.scan_source && p.width > 1.0 && p.height > 1.0 {
+                    blocks.push(Block::new(
+                        format!("p{}_scan_source", p.page_idx),
+                        BBox::new(0., 0., p.width, p.height),
+                        crate::schema::block_type::BlockType::Image,
+                        format!("assets/p{}_scan.png", p.page_idx + 1),
+                        vec![],
+                    ));
+                }
                 pages.push(Page::new(p.page_idx, p.width, p.height, blocks));
             }
         }

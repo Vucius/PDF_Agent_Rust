@@ -285,3 +285,125 @@ fn preserve_explicit_latex_and_avoid_mistaking_small_prose_for_indices() {
     );
     assert!(md.contains(r"\frac{a_{b}}{c} = d note"), "{md}");
 }
+
+#[test]
+fn aligned_derivation_preserves_steps_indices_and_detached_number() {
+    let md = markdown(
+        BlockType::Equation,
+        vec![
+            line(
+                10.,
+                &[
+                    ("u", 30., 8., 0., 10.),
+                    ("k", 38., 5., 4., 6.),
+                    ("= a", 50., 20., 0., 10.),
+                ],
+            ),
+            line(
+                26.,
+                &[("(4.2)", 1., 18., 0., 10.), (".", 101., 3., 0., 10.)],
+            ),
+            line(
+                26.,
+                &[(r"\leq b", 50., 23., 0., 10.), ("-1", 73., 6., -3., 6.)],
+            ),
+            line(42., &[("+ c", 58., 20., 0., 10.)]),
+        ],
+    );
+    assert!(md.contains(r"\begin{aligned}"), "{md}");
+    assert!(md.contains(r"u_{k} &= a \\"));
+    assert!(md.contains(r"&\leq b^{-1} . \quad (4.2) \\"));
+    assert!(md.contains(r"&\quad + c"));
+    assert!(md.contains(r"\end{aligned}"));
+}
+
+#[test]
+fn fractions_in_long_derivations_keep_both_factors() {
+    let md = markdown(
+        BlockType::Equation,
+        vec![
+            line(10., &[("p = q", 5., 28., 0., 10.)]),
+            line(26., &[("x", 55., 7., 0., 10.), ("i", 62., 4., 4., 6.)]),
+            line(33., &[(r"\leq a", 20., 20., 0., 10.)]),
+            line(33., &[("b", 80., 9., 0., 10.)]),
+            line(40., &[("1 - z", 45., 30., 0., 10.)]),
+            line(56., &[("+ r", 30., 20., 0., 10.)]),
+        ],
+    );
+    assert!(md.contains(r"&\leq a \frac{x_{i}}{1 - z} b"), "{md}");
+    assert!(md.contains(r"&\quad + r"));
+}
+
+#[test]
+fn preserve_separate_expressions_without_continuation() {
+    let md = markdown(
+        BlockType::Equation,
+        vec![
+            line(10., &[("u = a", 10., 35., 0., 10.)]),
+            line(30., &[("v = b", 150., 35., 0., 10.)]),
+        ],
+    );
+    assert!(!md.contains(r"\begin{aligned}"));
+    assert!(md.contains("u = a\nv = b"));
+}
+
+#[test]
+fn paired_superscript_and_subscript_in_one_pdf_span() {
+    use pdf_agent_core::schema::Char;
+    let mut formula = line(
+        10.,
+        &[
+            (r"z = \gamma", 10., 42., 0., 10.),
+            ("rp", 52., 5., -2., 13.),
+        ],
+    );
+    formula.spans[1].font_size = 7.;
+    formula.spans[1].chars = vec![
+        Char::new("r".into(), BBox::new(52., 8., 57., 14.)),
+        Char::new("p".into(), BBox::new(52., 15., 57., 21.)),
+    ];
+    let md = markdown(BlockType::Equation, vec![formula.clone()]);
+    assert!(md.contains(r"\gamma^{r}_{p}"), "{md}");
+    formula.spans[1].chars[1].bbox.x0 = 57.;
+    let distinct = markdown(BlockType::Equation, vec![formula]);
+    assert!(!distinct.contains("^{r}_{p}"));
+}
+
+#[test]
+fn fraction_can_be_the_left_hand_side_of_a_bound() {
+    let md = markdown(
+        BlockType::Equation,
+        vec![
+            line(10., &[("x + y", 20., 24., 0., 10.)]),
+            line(17., &[(r"\lesssim a", 48., 40., 0., 10.)]),
+            line(24., &[("z", 28., 8., 0., 10.)]),
+        ],
+    );
+    assert!(md.contains(r"\frac{x + y}{z} \lesssim a"), "{md}");
+}
+
+#[test]
+fn separate_definitions_with_stacked_fractions() {
+    let mut lines = Vec::new();
+    for (y, name) in [(10., "a = ("), (40., "b = (")] {
+        lines.extend([
+            line(y, &[(name, 10., 29., 0., 24.)]),
+            line(y, &[("n", 46., 8., 0., 10.)]),
+            line(y, &[(")", 62., 8., 0., 24.)]),
+            line(y + 14., &[("1 - x", 40., 20., 0., 10.)]),
+        ]);
+    }
+    let md = markdown(BlockType::Equation, lines);
+    assert!(md.contains(r"a &= ( \frac{n}{1 - x} ) \\"), "{md}");
+    assert!(md.contains(r"b &= ( \frac{n}{1 - x} )"));
+}
+
+#[test]
+fn existing_aligned_latex_is_not_rewritten() {
+    let raw = r"\begin{aligned}x &= a \\ &= b\end{aligned}";
+    let md = markdown(
+        BlockType::Equation,
+        vec![line(10., &[(raw, 10., 50., 0., 10.)])],
+    );
+    assert!(md.contains(raw));
+}

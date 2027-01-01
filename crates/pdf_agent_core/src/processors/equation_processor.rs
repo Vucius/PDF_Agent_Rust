@@ -5,6 +5,9 @@ use crate::schema::block_type::BlockType;
 use crate::schema::document::Document;
 use crate::schema::line::Line;
 
+#[path = "derivation.rs"]
+mod derivation;
+
 pub struct EquationProcessor;
 
 impl EquationProcessor {
@@ -50,6 +53,39 @@ impl EquationProcessor {
         None
     }
 
+    // PDFium sometimes groups two small glyphs at the same x position
+    // into a single span even though one is above and one below the base.
+    fn paired_scripts(
+        base: &crate::schema::span::Span,
+        span: &crate::schema::span::Span,
+    ) -> Option<String> {
+        let [a, b] = span.chars.as_slice() else {
+            return None;
+        };
+        let (top, bot) = if a.bbox.y0 < b.bbox.y0 {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let mid = (base.bbox.y0 + base.bbox.y1) * 0.5;
+        let h = base.bbox.height();
+        if h <= 0.
+            || span.font_size >= base.font_size * 0.85
+            || (span.bbox.x0 - base.bbox.x1).abs() > 0.4 * h
+            || top.bbox.x0.max(bot.bbox.x0) >= top.bbox.x1.min(bot.bbox.x1)
+            || top.bbox.y1 > mid + 0.15 * h
+            || bot.bbox.y0 < mid - 0.15 * h
+            || a.value.to_owned() + &b.value != span.text
+        {
+            return None;
+        }
+        Some(format!(
+            "^{{{}}}_{{{}}}",
+            Self::script_token(&top.value)?,
+            Self::script_token(&bot.value)?
+        ))
+    }
+
     fn math_run(line: &Line) -> String {
         Self::render_spans(line.spans.iter())
     }
@@ -64,6 +100,13 @@ impl EquationProcessor {
                 continue;
             }
             if let Some(prev) = base {
+                if scripts == [false; 2] {
+                    if let Some(pair) = Self::paired_scripts(prev, span) {
+                        out.push_str(&pair);
+                        scripts = [true; 2];
+                        continue;
+                    }
+                }
                 let h = prev.bbox.height();
                 let gap = span.bbox.x0 - prev.bbox.x1;
                 let shift = (span.bbox.y0 + span.bbox.y1 - prev.bbox.y0 - prev.bbox.y1) * 0.5;
@@ -278,6 +321,7 @@ impl DocumentProcessor for EquationProcessor {
                                 } else {
                                     Self::stacked_fraction(lines)
                                         .or_else(|| Self::shared_baseline(lines))
+                                        .or_else(|| derivation::reconstruct(lines))
                                         .unwrap_or(inner)
                                 }
                             }
