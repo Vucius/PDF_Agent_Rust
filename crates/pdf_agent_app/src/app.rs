@@ -13,6 +13,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub struct App {
+    pub smoke: bool,
     pub route: Route,
     pub main_state: MainState,
     pub feedback_input: String,
@@ -60,27 +61,39 @@ impl Application for App {
     type Executor = executor::Default;
     type Message = Message;
     type Theme = Theme;
-    type Flags = ();
+    type Flags = bool;
 
-    fn new(_flags: Self::Flags) -> (Self, Command<Self::Message>) {
-        let config = load_persisted_config();
+    fn new(smoke: bool) -> (Self, Command<Self::Message>) {
+        let config = if smoke { Default::default() } else { load_persisted_config() };
         let runtime_readiness = RuntimeReadiness::probe(&config);
-        let api_key = pdf_agent_storage::KeyringStore::new()
-            .get_api_key(&config.llm.provider)
-            .unwrap_or_default();
+        let api_key = if smoke {
+            String::new()
+        } else {
+            pdf_agent_storage::KeyringStore::new()
+                .get_api_key(&config.llm.provider)
+                .unwrap_or_default()
+        };
         let mut preview = PreviewState::default();
-        if let Ok(db) = pdf_agent_storage::DbConnection::open_default() {
+        if let Some(db) = (!smoke).then(|| pdf_agent_storage::DbConnection::open_default().ok()).flatten() {
             let today = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| format!("day_{}", d.as_secs() / 86400))
                 .unwrap_or_else(|_| "today".to_string());
             preview.tokens_used_today = db.get_tokens_used(&today).unwrap_or(0);
         }
-        let recent_history = load_recent_history(15);
+        let recent_history = if smoke { Vec::new() } else { load_recent_history(15) };
+        let startup = if smoke {
+            Command::perform(async {
+                PathBuf::from("crates/pdf_agent_pdf/tests/fixtures/scanned_image_only.pdf")
+            }, Message::FileDropped)
+        } else {
+            Command::none()
+        };
         preview.recent_jobs_count = recent_history.len();
 
         (
             Self {
+                smoke,
                 route: Route::Main,
                 main_state: MainState::Empty,
                 feedback_input: String::new(),
@@ -111,7 +124,7 @@ impl Application for App {
                 last_window_size_saved: (0, 0),
                 last_window_save_at: None,
             },
-            Command::none(),
+            startup,
         )
     }
 
@@ -129,6 +142,30 @@ impl Application for App {
     }
 
     fn update(&mut self, message: Self::Message) -> Command<Self::Message> {
+        if self.smoke {
+            match &message {
+                Message::PageImageLoaded { .. } => {
+                    let _ = crate::update_handler::handle_message(self, message);
+                    return crate::update_handler::handle_message(self, Message::ConvertClicked);
+                }
+                Message::JobFinished { markdown, .. } => {
+                    if self.cached_pdf_handle.is_some() && markdown.contains("SCANNED DOCUMENT PAGE") {
+                        println!("GUI_SMOKE_OK preview + OCR + Markdown");
+                    } else {
+                        eprintln!("GUI smoke failed: missing preview or scanned title");
+                    }
+                    return iced::window::close(iced::window::Id::MAIN);
+                }
+                Message::JobFailed { error, .. } | Message::PageImageLoadFailed(error)
+                | Message::PdfLoadFailed(error) => {
+                    eprintln!("GUI smoke failed: {error}");
+                    return iced::window::close(iced::window::Id::MAIN);
+                }
+                Message::FileDropped(_) | Message::PdfLoaded { .. } | Message::JobProgressUpdate(_)
+                | Message::ConvertJobStarted(_) => {}
+                _ => return Command::none(),
+            }
+        }
         crate::update_handler::handle_message(self, message)
     }
 
@@ -185,7 +222,11 @@ impl Application for App {
             ),
         };
 
-        column![nav, content].into()
+        if let Some(warning) = self.runtime_readiness.warning() {
+            column![nav, button(warning).on_press(Message::TabChanged(Route::Settings)), content].into()
+        } else {
+            column![nav, content].into()
+        }
     }
 
     fn subscription(&self) -> Subscription<Self::Message> {

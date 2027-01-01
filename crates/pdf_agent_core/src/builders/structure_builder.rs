@@ -113,7 +113,14 @@ impl StructureBuilder {
                     block.needs_review = any_garbled || low_native_table;
                 }
                 blocks.push(block);
-            } else if block.block_type == BlockType::Image {
+            } else if matches!(block.block_type, BlockType::Image | BlockType::Table | BlockType::Equation) {
+                // An empty OCR result must not remove a detected formula/table.
+                // Preserve the original region via the existing image exporter.
+                let fallback = block.block_type != BlockType::Image;
+                if fallback {
+                    block.block_type = BlockType::Image;
+                    block.text.clear();
+                }
                 block.id = format!("p{}_b{}", page_idx, next_block_seq);
                 next_block_seq += 1;
                 next_image_seq += 1;
@@ -122,7 +129,7 @@ impl StructureBuilder {
                 }
                 // Cropped image figures are exported visually rather than OCR'd, so do not flood
                 // the text-review queue unless detection confidence is extremely low.
-                block.needs_review = block.confidence < 0.35;
+                block.needs_review = fallback || block.confidence < 0.35;
                 blocks.push(block);
             }
         }
@@ -329,6 +336,20 @@ impl StructureBuilder {
 mod tests {
     use super::*;
     use crate::schema::bbox::BBox;
+
+    #[test]
+    fn missing_equation_and_table_text_keep_original_regions() {
+        let layout = [BlockType::Equation, BlockType::Table].into_iter().enumerate()
+            .map(|(i, kind)| {
+                let y = i as f64 * 100.;
+                Block::new(i.to_string(), BBox::new(0., y, 200., y + 80.), kind, String::new(), vec![])
+            }).collect();
+        let blocks = StructureBuilder.build_structure(2, layout, vec![]);
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks.iter().all(|b| b.needs_review && b.block_type == BlockType::Image));
+        assert_eq!(blocks[0].text, "assets/p3_img1.png");
+        assert_eq!(blocks[1].text, "assets/p3_img2.png");
+    }
 
     #[test]
     fn test_two_column_reading_order_with_wide_title() {

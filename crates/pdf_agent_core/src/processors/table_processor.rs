@@ -116,11 +116,18 @@ impl TableProcessor {
             rows.push(vec![item]);
         }
 
+        if rows.len() < 2 {
+            return None;
+        }
         for row in &mut rows {
-            row.sort_by(|a, b| a.x0.partial_cmp(&b.x0).unwrap_or(std::cmp::Ordering::Equal));
+            row.sort_by(|a, b| a.x0.total_cmp(&b.x0));
         }
 
-        // 2. Discover column bands by clustering `x0` / horizontal overlap across all cells
+        // A spanning cell must not join two otherwise separate columns.
+        // Use the most populated row as anchors when global bands collapse.
+        let template = rows.iter()
+            .filter(|row| row.windows(2).all(|w| w[0].x1 < w[1].x0))
+            .max_by_key(|row| row.len());
         let mut all_x_ranges: Vec<(f64, f64)> = rows
             .iter()
             .flat_map(|r| r.iter().map(|c| (c.x0, c.x1)))
@@ -139,6 +146,9 @@ impl TableProcessor {
             col_bands.push((x0, x1));
         }
 
+        if let Some(template) = template.filter(|row| row.len() > col_bands.len()) {
+            col_bands = template.iter().map(|c| (c.x0, c.x1)).collect();
+        }
         let num_cols = col_bands.len();
         if num_cols < 2 {
             return None;
@@ -146,10 +156,20 @@ impl TableProcessor {
 
         // 3. Project every cell into its nearest column band
         let mut md_rows: Vec<Vec<String>> = Vec::with_capacity(rows.len());
-        for row in rows {
+        for mut row in rows {
+            // Stable top-to-bottom order for stacked header fragments.
+            row.sort_by(|a, b| a.y_center.total_cmp(&b.y_center));
             let mut grid_row = vec![String::new(); num_cols];
             for cell in row {
-                let cx = (cell.x0 + cell.x1) * 0.5;
+                // Place spanning labels in the first covered column. Preserve
+                // blanks in sparse rows instead of compacting cells to the left.
+                let mut covered = col_bands.iter().filter(|(x0,x1)| {
+                    (cell.x0..=cell.x1).contains(&((x0+x1)*0.5))
+                });
+                let cx = match (covered.next(), covered.next()) {
+                    (Some(first), Some(_)) => (first.0 + first.1) * 0.5,
+                    _ => (cell.x0 + cell.x1) * 0.5,
+                };
                 let col_idx = col_bands
                     .iter()
                     .enumerate()
@@ -169,7 +189,7 @@ impl TableProcessor {
                     .map(|(i, _)| i)
                     .unwrap_or(0);
 
-                let sanitized = cell.text.replace('|', "\\|");
+                let sanitized = cell.text.replace("\\|", "|").replace('|', "\\|");
                 if grid_row[col_idx].is_empty() {
                     grid_row[col_idx] = sanitized;
                 } else {
@@ -259,14 +279,15 @@ impl DocumentProcessor for TableProcessor {
                     });
                     if can_merge {
                         if let Some(prev) = merged_blocks.last_mut() {
-                            prev.bbox = prev.bbox.merge(&block.bbox);
-                            prev.lines.extend(block.lines);
-                            if let Some(md_table) = Self::format_lines_as_markdown_table(&prev.lines)
-                            {
+                            let mut combined = prev.lines.clone();
+                            combined.extend_from_slice(&block.lines);
+                            if let Some(md_table) = Self::format_lines_as_markdown_table(&combined) {
+                                prev.bbox = prev.bbox.merge(&block.bbox);
+                                prev.lines = combined;
                                 prev.text = md_table;
+                                continue;
                             }
                         }
-                        continue;
                     }
                 }
                 merged_blocks.push(block);

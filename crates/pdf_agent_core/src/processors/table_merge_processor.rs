@@ -121,7 +121,10 @@ impl DocumentProcessor for TableMergeProcessor {
                 .find_map(Self::pipe_col_count);
             let next_cols = next_text_raw.lines().find_map(Self::pipe_col_count);
             if let (Some(pc), Some(nc)) = (prev_cols, next_cols) {
-                if pc != nc {
+                // Equal width alone cannot establish that adjacent tables continue.
+                let prev_header = prev_text_snapshot.lines().next().unwrap_or_default();
+                let next_header = next_text_raw.lines().next().unwrap_or_default();
+                if pc != nc || Self::normalize_row_cells(prev_header) != Self::normalize_row_cells(next_header) {
                     continue;
                 }
             }
@@ -211,6 +214,18 @@ mod tests {
             doc.pages[0].blocks[0].text,
             "| Name | Score |\n| --- | --- |\n| Alice | 95 |\n| Bob | 98 |"
         );
+    }
+
+    #[test]
+    fn unrelated_tables_remain_on_their_own_pages() {
+        let a = make_block("a", "| A | B |\n| --- | --- |\n| 1 | 2 |", BlockType::Table);
+        let b = make_block("b", "| X | Y |\n| --- | --- |\n| 3 | 4 |", BlockType::Table);
+        let mut doc = Document::new("separate.pdf".into(), vec![
+            Page::new(0, 600., 800., vec![a]), Page::new(1, 600., 800., vec![b])
+        ]);
+        let ctx = PipelineContext::new(crate::config::PipelineConfig::default(), ServiceRegistry::new());
+        TableMergeProcessor.process(&mut doc, &ctx).unwrap();
+        assert!(doc.pages[1].blocks[0].text.contains("| X | Y |"));
     }
 
     #[test]

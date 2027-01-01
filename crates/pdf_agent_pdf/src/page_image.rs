@@ -62,13 +62,9 @@ pub fn export_document_images(
                 continue;
             }
 
-            let Ok((crop_img, _)) = provider.render_region(page.index, block.bbox, dpi.max(96), 4.0)
-            else {
-                continue;
-            };
-            let Ok(png_bytes) = encode_page_image_png(&crop_img) else {
-                continue;
-            };
+            let (crop_img, _) = provider.render_region(page.index, block.bbox, dpi.max(96), 4.0)
+                .map_err(|e| Error::Processing(format!("Cannot crop page {}: {e}", page.index + 1)))?;
+            let png_bytes = encode_page_image_png(&crop_img)?;
 
             let target_path = output_parent_dir.join(rel);
             if let Some(parent) = target_path.parent() {

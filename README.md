@@ -53,16 +53,91 @@ After unzipping a release package, open **Settings → Download / Verify Lightwe
 
 ## Quick Start
 
+### Windows x64 daily launch
+
+Double-click `Start-PDF-Agent.cmd` in this checkout. This is a source launcher
+and requires the Rust MSVC toolchain, Visual C++ build tools, PowerShell, tar.exe
+and network access for the first build. It runs an incremental locked debug build,
+checks a pinned PDFium archive and DLL, and downloads the four SHA-256-verified
+model assets into `.pdf-agent-runtime/`. Startup opens the three ONNX sessions
+in sequence and checks the dictionary before launching the desktop app.
+Verified downloads are reused. No permanent environment variables are set.
+
+The launcher selects its cache for this process. An explicit model directory saved
+in desktop Settings takes precedence. Clear that field and save to use the launcher
+cache. If a PDFium checksum fails, startup stops and preserves the suspect file.
+Check it before moving it aside. A manually started executable has no launcher
+environment and uses [standard runtime discovery](models/README.md).
+
+Run the same entry point from PowerShell for setup and diagnostics.
+
+```powershell
+.\scripts\start-windows.ps1 -Mode Prepare
+.\scripts\start-windows.ps1 -Mode Smoke
+.\scripts\start-windows.ps1 -Mode Test -PaperDirectory ..\..\Ref_Repositories\Paper2PPT\paper\pdf
+```
+
+Smoke opens an iced window, renders the first page of the scanned fixture,
+runs the normal conversion job, checks the recognized title in Markdown and
+closes. It skips saved settings, keyring access and history writes. Test also
+runs the workspace tests with mandatory PDFium. The optional paper directory
+adds six CLI export checks using Python 3.9+ and a fresh target subdirectory.
+
+### Equation recovery
+
+Native glyph positions support adjacent indices, signed exponents, paired limits,
+postfix hats, common stacked fractions and split lines on a shared baseline.
+Existing explicit LaTeX is preserved. This is a geometric recognizer. It cannot
+reliably transcribe arbitrary raster math, matrices or nested fractions. Review
+ambiguous output against the original PDF. An empty detected formula region is
+retained as a PNG when rendering is available.
+
 ### Build & Test
 
 ```bash
-# Run clippy & full workspace tests (90 unit + integration tests)
+# Run clippy & full workspace tests
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 
 # Build optimized release binaries
 cargo build --release --locked --workspace
 ```
+
+### Markdown quality checks
+
+Use local auto mode first. Install PDFium and the four verified assets described in
+[models/README.md](models/README.md). Without PDFium the fallback can lose word
+spacing and cannot render OCR crops. No cloud provider is needed for these checks.
+
+Run the geometry tests without models, then exercise the CLI with the four repository
+fixtures and two external papers. In PowerShell, with the standard model and library
+paths configured, run the following from the repository root. The final command needs
+Python 3.9+ with only the standard library. Supply a new output directory on every run.
+
+```powershell
+cargo test --locked -p pdf_agent_core --test markdown_quality
+$env:PDF_AGENT_REQUIRE_PDFIUM = "1"
+cargo test --workspace --locked
+cargo build --locked -p pdf_agent_cli
+python scripts/check_markdown_quality.py ../../Ref_Repositories/Paper2PPT/paper/pdf target/quality-run-01
+```
+
+The script checks page sequence, nonempty bodies, linked PNGs, reading order,
+selected equations and table values. It expects the 15-page attention_is_all_you_need.pdf
+and 31-page ir3.pdf. These checks do not measure whole-document accuracy.
+
+Inspect Markdown source comments starting with `Review page` against the PDF.
+Coordinates are in points from the top left. Detected equations and tables lacking
+text use PNG crops. Stacked fractions and scripts are inferred from layout and can
+be wrong. A spanning table label occupies the first covered column. An empty
+selection fails conversion, while pages without extracted blocks in a mixed document
+receive comments, including blank pages or pages whose tables were merged.
+
+Desktop batch conversion writes each document under `<stem>_output/` and rejects
+duplicate stems in a batch. Use a separate destination folder for each single-file
+CLI export to avoid collisions between page-local image names. Explicit VLM mode
+requires a configured vision provider. In batch mode this can send pages from every
+selected PDF to that provider. Use auto mode for local-only processing.
 
 ### Run the Desktop App
 

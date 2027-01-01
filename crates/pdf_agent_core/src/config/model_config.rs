@@ -43,10 +43,25 @@ impl ModelConfig {
     /// 3. OS standard application data directory (if present on disk)
     /// 4. Local `./models` workspace fallback
     pub fn resolve_models_dir(&self) -> PathBuf {
+        if let Some(path) = self.explicit_dir() {
+            return path;
+        }
+        Self::platform_app_models_dir()
+            .filter(|dir| dir.is_dir())
+            .unwrap_or_else(|| PathBuf::from("models"))
+    }
+
+    pub fn download_dir(&self) -> PathBuf {
+        self.explicit_dir()
+            .or_else(Self::platform_app_models_dir)
+            .unwrap_or_else(|| PathBuf::from("models"))
+    }
+
+    fn explicit_dir(&self) -> Option<PathBuf> {
         if let Some(ref custom) = self.models_dir {
             let trimmed = custom.trim();
             if !trimmed.is_empty() {
-                return PathBuf::from(trimmed);
+                return Some(PathBuf::from(trimmed));
             }
         }
 
@@ -54,18 +69,11 @@ impl ModelConfig {
             if let Ok(val) = std::env::var(env_key) {
                 let trimmed = val.trim();
                 if !trimmed.is_empty() {
-                    return PathBuf::from(trimmed);
+                    return Some(PathBuf::from(trimmed));
                 }
             }
         }
-
-        if let Some(app_dir) = Self::platform_app_models_dir() {
-            if app_dir.exists() {
-                return app_dir;
-            }
-        }
-
-        PathBuf::from("models")
+        None
     }
 
     pub fn platform_app_models_dir() -> Option<PathBuf> {
@@ -113,15 +121,24 @@ impl ModelConfig {
     }
 
     pub fn detection_candidates(&self) -> Vec<PathBuf> {
-        self.build_candidates(&self.detection_model_path, &["detection/pp_ocrv5_det.onnx", "detection/model.onnx"])
+        self.build_candidates(
+            &self.detection_model_path,
+            &["detection/pp_ocrv5_det.onnx", "detection/model.onnx"],
+        )
     }
 
     pub fn recognition_candidates(&self) -> Vec<PathBuf> {
-        self.build_candidates(&self.ocr_model_path, &["recognition/pp_ocrv5_rec.onnx", "recognition/model.onnx"])
+        self.build_candidates(
+            &self.ocr_model_path,
+            &["recognition/pp_ocrv5_rec.onnx", "recognition/model.onnx"],
+        )
     }
 
     pub fn dict_candidates(&self) -> Vec<PathBuf> {
-        self.build_candidates(&self.ocr_dict_path, &["recognition/ppocr_keys.txt", "recognition/keys.txt"])
+        self.build_candidates(
+            &self.ocr_dict_path,
+            &["recognition/ppocr_keys.txt", "recognition/keys.txt"],
+        )
     }
 
     fn build_candidates(&self, configured: &str, fallbacks: &[&str]) -> Vec<PathBuf> {
@@ -134,7 +151,7 @@ impl ModelConfig {
         } else {
             let stripped = configured.strip_prefix("models/").unwrap_or(configured);
             out.push(base.join(stripped));
-            if base != std::path::Path::new("models") {
+            if self.explicit_dir().is_none() && base != std::path::Path::new("models") {
                 out.push(PathBuf::from("models").join(stripped));
             }
         }
@@ -145,11 +162,22 @@ impl ModelConfig {
                 out.push(p);
             }
             let local_p = PathBuf::from("models").join(rel);
-            if !out.contains(&local_p) {
+            if self.explicit_dir().is_none() && !out.contains(&local_p) {
                 out.push(local_p);
             }
         }
 
+        // Older Surya exports use this generic filename but have incompatible
+        // SegFormer inputs and outputs. Keep explicit custom filenames usable.
+        out.retain(|path| {
+            if !path.ends_with("model.onnx") || !path.is_file() {
+                return true;
+            }
+            let config = std::fs::read(path.with_file_name("config.json"))
+                .ok()
+                .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok());
+            !config.is_some_and(|json| json["model_type"] == "segformer")
+        });
         out
     }
 }
@@ -159,6 +187,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn skip_obsolete_segformer_exports() {
+        let base = std::env::temp_dir().join(format!("pdf-agent-legacy-{}", std::process::id()));
+        let layout = base.join("layout");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::create_dir(&layout).unwrap();
+        std::fs::write(layout.join("config.json"), r#"{"model_type":"segformer"}"#).unwrap();
+        let legacy = layout.join("model.onnx");
+        std::fs::write(&legacy, b"obsolete").unwrap();
+        let cfg = ModelConfig {
+            models_dir: Some(base.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        assert!(!cfg.layout_candidates().contains(&legacy));
+        std::fs::remove_file(legacy).unwrap();
+        std::fs::remove_file(layout.join("config.json")).unwrap();
+        std::fs::remove_dir(layout).unwrap();
+        std::fs::remove_dir(base).unwrap();
+    }
+
+    #[test]
     fn test_model_config_candidates() {
         let base = PathBuf::from("custom_models");
         let cfg = ModelConfig {
@@ -166,6 +214,8 @@ mod tests {
             ..Default::default()
         };
         let candidates = cfg.layout_candidates();
+        assert_eq!(cfg.download_dir(), base);
+        assert!(candidates.iter().all(|path| path.starts_with(&base)));
         assert_eq!(candidates[0], base.join("layout/pp_doclayout_s.onnx"));
         assert!(candidates.contains(&base.join("layout/pp_doclayout.onnx")));
         assert!(candidates.contains(&base.join("layout/model.onnx")));

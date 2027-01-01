@@ -44,6 +44,23 @@ struct OcrTask {
 }
 
 impl TextDocumentBuilder {
+    // Full-page OCR can return only a title or a few regions. Keep clean native
+    // lines outside its coverage; overlapping lines would duplicate the OCR text.
+    fn merge_full_ocr(native: &mut Vec<Line>, mut recognized: Vec<Line>) {
+        recognized.retain(|line| !line.text().trim().is_empty());
+        if recognized.is_empty() {
+            return;
+        }
+        native.retain(|line| {
+            !QualityChecker::is_line_garbled(line)
+                && !recognized.iter().any(|ocr| {
+                    QualityChecker::line_belongs_to_box(&line.bbox, &ocr.bbox)
+                        || QualityChecker::line_belongs_to_box(&ocr.bbox, &line.bbox)
+                })
+        });
+        native.append(&mut recognized);
+    }
+
     /// Builds the `Document` AST using chunked stage-first execution (Layout -> Batched OCR -> AST)
     /// while emitting real per-page stage progress and honoring cooperative cancellation.
     pub fn build_with_progress<F>(
@@ -225,12 +242,7 @@ impl TextDocumentBuilder {
                             );
                             if let Some(page_slot) = pending_pages.get_mut(task.chunk_pos) {
                                 if task.is_full_page {
-                                    if !mapped.is_empty() {
-                                        page_slot.lines = mapped;
-                                    } else if ocr_mode == "always" {
-                                        page_slot.lines =
-                                            provider.extract_native_text(page_slot.page_idx)?;
-                                    }
+                                    Self::merge_full_ocr(&mut page_slot.lines, mapped);
                                 } else if !mapped.is_empty() {
                                     if let Some(tbox) = task.target_box {
                                         page_slot.lines.retain(|l| {
@@ -244,7 +256,11 @@ impl TextDocumentBuilder {
                         }
                     }
                 }
-            } else if ocr_mode == "always" {
+            }
+
+            // Rendering failure, failed inference and missing batch entries must
+            // all retain a native fallback, even with an OCR service registered.
+            if ocr_mode == "always" {
                 for p in &mut pending_pages {
                     if p.lines.is_empty() {
                         p.lines = provider.extract_native_text(p.page_idx)?;
@@ -312,6 +328,20 @@ mod tests {
         fn extract_native_text(&self, _page_index: usize) -> Result<Vec<Line>> {
             Ok(self.native_lines.clone())
         }
+    }
+
+    #[test]
+    fn partial_ocr_keeps_uncovered_native_lines_exactly_once() {
+        let make_line = |text: &str, y: f64| {
+            let bbox = BBox::new(30., y, 240., y + 12.);
+            Line::new(vec![Span::new(text.into(), "Font".into(), 12., bbox, vec![])], bbox)
+        };
+        let mut native = vec![make_line("Title", 20.), make_line("Body", 60.)];
+        TextDocumentBuilder::merge_full_ocr(&mut native, vec![make_line("Title", 21.)]);
+        let texts: Vec<_> = native.iter().map(Line::text).collect();
+        assert_eq!(texts, ["Body", "Title"]);
+        TextDocumentBuilder::merge_full_ocr(&mut native, vec![make_line(" ", 60.)]);
+        assert_eq!(native.len(), 2);
     }
 
     struct StubLayoutProvider;

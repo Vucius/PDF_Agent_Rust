@@ -948,15 +948,7 @@ pub fn handle_message(app: &mut App, message: Message) -> Command<Message> {
             if app.preview.is_downloading_models {
                 return Command::none();
             }
-            let target_dir = app
-                .config
-                .models
-                .models_dir
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .map(std::path::PathBuf::from)
-                .or_else(pdf_agent_core::config::ModelConfig::platform_app_models_dir)
-                .unwrap_or_else(|| app.config.models.resolve_models_dir());
+            let target_dir = app.config.models.download_dir();
 
             app.preview.is_downloading_models = true;
             app.preview.model_download_status = Some(format!(
@@ -1253,6 +1245,7 @@ mod tests {
 
     fn make_test_app() -> App {
         App {
+            smoke: false,
             route: Route::Main,
             main_state: MainState::Empty,
             feedback_input: String::new(),

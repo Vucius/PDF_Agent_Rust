@@ -103,6 +103,13 @@ async fn run_batch_conversion(
     };
 
     let mut tasks = Vec::with_capacity(paths.len());
+    let mut stems = std::collections::HashSet::new();
+    for path in &paths {
+        let stem = path.file_stem().ok_or("Missing PDF filename")?.to_string_lossy();
+        if !stems.insert(stem.to_lowercase()) {
+            return Err(format!("Duplicate batch output name: {stem}"));
+        }
+    }
     for pdf_path in paths {
         let sem = semaphore.clone();
         let cfg = config.clone();
@@ -154,18 +161,23 @@ async fn run_batch_conversion(
                         .unwrap_or_else(|| "doc".to_string())
                 );
 
-                let (rendered, document) = PdfConverter::new()
-                    .convert_sync(&job_id, &provider, &ctx, &cancel, None)
+                let converter = PdfConverter::new();
+                let (rendered, document) = tokio::runtime::Handle::current()
+                    .block_on(converter.convert(&job_id, &provider, &ctx, &cancel, None))
                     .map_err(|e| format!("{}: {}", pdf_path.display(), e))?;
 
                 let stem = pdf_path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_else(|| "document".to_string());
-                let out_file = out_dir.join(format!("{}.{}", stem, ext_str));
+                // Image filenames are page-local. Keep each document's assets separate.
+                let doc_dir = out_dir.join(format!("{stem}_output"));
+                std::fs::create_dir_all(&doc_dir).map_err(|e| e.to_string())?;
+                let out_file = doc_dir.join(format!("{}.{}", stem, ext_str));
+                pdf_agent_pdf::export_document_images(&provider, &document, &doc_dir, 150)
+                    .map_err(|e| e.to_string())?;
                 std::fs::write(&out_file, &rendered).map_err(|e| e.to_string())?;
 
-                let _ = pdf_agent_pdf::export_document_images(&provider, &document, &out_dir, 150);
                 crate::commands::settings_commands::persist_conversion_job(
                     &job_id,
                     &pdf_path,
@@ -280,27 +292,22 @@ pub fn export_markdown_cmd(
 
             if let Some(file_handle) = file {
                 let path = file_handle.path().to_path_buf();
+                let has_images = document.pages.iter().flat_map(|p| &p.blocks)
+                    .any(|b| b.block_type == pdf_agent_core::schema::block_type::BlockType::Image);
+                if has_images {
+                    let pdf_path = source_pdf.ok_or("Cannot export images without the source PDF")?;
+                    let parent = path.parent().ok_or("Missing export directory")?.to_path_buf();
+                    tokio::task::spawn_blocking(move || {
+                        let provider = pdf_agent_pdf::PdfProvider::open_with_password(
+                            &pdf_path, pdf_password.as_deref(),
+                        ).map_err(|e| e.to_string())?;
+                        pdf_agent_pdf::export_document_images(&provider, &document, &parent, 150)
+                            .map_err(|e| e.to_string())
+                    }).await.map_err(|e| e.to_string())??;
+                }
                 tokio::fs::write(&path, markdown)
                     .await
                     .map_err(|e| e.to_string())?;
-
-                if let (Some(pdf_path), Some(parent)) = (source_pdf, path.parent()) {
-                    let parent_owned = parent.to_path_buf();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        if let Ok(provider) = pdf_agent_pdf::PdfProvider::open_with_password(
-                            &pdf_path,
-                            pdf_password.as_deref(),
-                        ) {
-                            let _ = pdf_agent_pdf::export_document_images(
-                                &provider,
-                                &document,
-                                &parent_owned,
-                                150,
-                            );
-                        }
-                    })
-                    .await;
-                }
 
                 if let Some(parent) = path.parent() {
                     let _ = opener::open(parent);

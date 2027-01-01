@@ -46,8 +46,32 @@ impl PdfConverter {
         }
     }
 
-    /// Synchronous pipeline execution entry point suitable for `tokio::task::spawn_blocking`.
+    fn ensure_content(document: &crate::schema::document::Document) -> Result<()> {
+        if document.pages.iter().flat_map(|p| &p.blocks).any(|b| !b.text.trim().is_empty()) {
+            return Ok(());
+        }
+        Err(Error::Inference(
+            "No content extracted from selected pages. Check page range, PDFium and OCR models.".into(),
+        ))
+    }
+
+    /// Local-only conversion. VLM modes must use the asynchronous entry point.
     pub fn convert_sync(
+        &self,
+        job_id: &str,
+        provider: &dyn DocumentProvider,
+        ctx: &PipelineContext,
+        cancel_token: &CancelToken,
+        event_sender: Option<UnboundedSender<JobEvent>>,
+    ) -> Result<(String, crate::schema::document::Document)> {
+        let mode = ctx.config.ocr_mode.trim().to_ascii_lowercase();
+        if matches!(mode.as_str(), "vlm" | "auto+vlm") {
+            return Err(Error::Llm("VLM mode requires asynchronous conversion".into()));
+        }
+        self.convert_local(job_id, provider, ctx, cancel_token, event_sender)
+    }
+
+    pub(crate) fn convert_local(
         &self,
         job_id: &str,
         provider: &dyn DocumentProvider,
@@ -102,6 +126,10 @@ impl PdfConverter {
             return Err(Error::Cancelled);
         }
 
+        let mode = ctx.config.ocr_mode.trim().to_ascii_lowercase();
+        if !matches!(mode.as_str(), "vlm" | "auto+vlm") {
+            Self::ensure_content(&document)?;
+        }
         let output = self.render_output(&document, ctx)?;
         Ok((output, document))
     }
@@ -140,14 +168,18 @@ impl PdfConverter {
         if mode != "vlm" && mode != "auto+vlm" {
             return Ok(false);
         }
+        let unavailable = || {
+            if mode == "vlm" {
+                return Err(Error::Llm("VLM mode requires a configured vision provider".into()));
+            }
+            Self::ensure_content(document)?;
+            Ok(false)
+        };
         if ctx.config.llm.provider.trim().eq_ignore_ascii_case("mock") {
-            return Ok(false);
+            return unavailable();
         }
-        let Some(llm_wrapper) = ctx
-            .registry
-            .get::<crate::providers::traits::LlmServiceWrapper>()
-        else {
-            return Ok(false);
+        let Some(llm_wrapper) = ctx.registry.get::<crate::providers::traits::LlmServiceWrapper>() else {
+            return unavailable();
         };
 
         let total_pages = provider.page_count().unwrap_or(document.pages.len());
@@ -182,8 +214,10 @@ impl PdfConverter {
                 }));
             }
 
-            let Ok(png_bytes) = provider.render_page_png(page.index, dpi) else {
-                continue;
+            let png_bytes = match provider.render_page_png(page.index, dpi) {
+                Ok(bytes) => bytes,
+                Err(e) if mode == "vlm" => return Err(Error::Pdf(format!("Page {}: {e}", page.index + 1))),
+                Err(_) => continue,
             };
             let b64 = encode_base64_rfc4648(&png_bytes);
             let req = crate::providers::traits::LlmRequest {
@@ -202,18 +236,23 @@ impl PdfConverter {
                 }],
             };
 
-            if let Ok(reply) = llm_wrapper.service.complete(req).await {
-                let trimmed = reply.trim();
-                if !trimmed.is_empty() {
-                    let parsed = parse_vlm_markdown_to_blocks(page.index, page.width, page.height, trimmed);
-                    if !parsed.is_empty() {
-                        page.blocks = parsed;
-                        modified = true;
-                    }
+            let reply = match llm_wrapper.service.complete(req).await {
+                Ok(reply) => reply,
+                Err(e) if mode == "vlm" => return Err(Error::Llm(format!("Page {}: {e}", page.index + 1))),
+                Err(_) => continue,
+            };
+            let parsed = parse_vlm_markdown_to_blocks(page.index, page.width, page.height, &reply);
+            if !parsed.iter().any(|b| !b.text.trim().is_empty()) {
+                if mode == "vlm" {
+                    return Err(Error::Llm(format!("No VLM content for page {}", page.index + 1)));
                 }
+                continue;
             }
+            page.blocks = parsed;
+            modified = true;
         }
 
+        Self::ensure_content(document)?;
         Ok(modified)
     }
 
@@ -227,7 +266,7 @@ impl PdfConverter {
     ) -> Result<(String, crate::schema::document::Document)> {
         let start_time = std::time::Instant::now();
         let (mut output, mut document) =
-            self.convert_sync(job_id, provider, ctx, cancel_token, event_sender.clone())?;
+            self.convert_local(job_id, provider, ctx, cancel_token, event_sender.clone())?;
         if self
             .refine_with_vlm(
                 job_id,
@@ -377,6 +416,21 @@ mod tests {
         }
         fn extract_native_text(&self, _page_index: usize) -> Result<Vec<Line>> {
             Ok(vec![])
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_extraction_cannot_report_success() {
+        for mode in ["auto", "vlm", "auto+vlm"] {
+            let cfg = crate::config::PipelineConfig {
+                ocr_mode: mode.into(),
+                ..Default::default()
+            };
+            let ctx = PipelineContext::new(cfg, ServiceRegistry::new());
+            let result = PdfConverter::new()
+                .convert("empty", &DummyPngProvider, &ctx, &CancelToken::new(), None)
+                .await;
+            assert!(result.is_err(), "empty conversion succeeded for {mode}");
         }
     }
 

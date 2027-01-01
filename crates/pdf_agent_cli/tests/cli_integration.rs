@@ -28,6 +28,27 @@ fn require_pdfium_or_skip() -> bool {
 }
 
 #[test]
+fn empty_scan_and_unconfigured_vlm_do_not_write_success_files() {
+    for (input, mode) in [("scanned_image_only.pdf", "never"), ("digital_article.pdf", "vlm")] {
+        let dir = std::env::temp_dir().join(format!("pdf_agent_empty_{}_{}", std::process::id(), mode));
+        std::fs::create_dir(&dir).expect("fresh isolated test directory");
+        let dest = dir.join("out.md");
+        let result = Command::new(cli_bin())
+            .current_dir(&dir)
+            .env("PDF_AGENT_MODELS_DIR", &dir)
+            .arg("--input").arg(fixture_path(input))
+            .arg("--output").arg(&dest)
+            .args(["--ocr-mode", mode, "--llm-provider", "mock"])
+            .output().expect("run CLI");
+        assert!(!result.status.success(), "unexpected success for {mode}");
+        assert!(!dest.exists());
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(message.contains(if mode == "vlm" { "vision provider" } else { "No content extracted" }), "{message}");
+        std::fs::remove_dir(&dir).expect("empty test directory");
+    }
+}
+
+#[test]
 fn test_cli_help_lists_core_flags() {
     let output = Command::new(cli_bin())
         .arg("--help")

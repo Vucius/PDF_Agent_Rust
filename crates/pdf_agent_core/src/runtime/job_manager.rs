@@ -62,7 +62,7 @@ impl JobManager {
             let blocking_cancel = cancel_token.clone();
 
             let result = tokio::task::spawn_blocking(move || {
-                blocking_converter.convert_sync(
+                blocking_converter.convert_local(
                     &blocking_job_id,
                     &*blocking_provider,
                     &blocking_ctx,

@@ -404,45 +404,37 @@ impl NativeTextExtractor {
                         lines.push(Line::new(std::mem::take(&mut current_spans), line_bbox));
                     }
                 }
-                "Tf" => {
-                    if operation.operands.len() >= 2 {
-                        if let Ok(name) = operation.operands[0].as_name_str() {
-                            font_name = name.to_string();
-                        }
-                        if let Ok(size) = operation.operands[1].as_float() {
-                            font_size = size as f64;
-                        }
+                "Tf" if operation.operands.len() >= 2 => {
+                    if let Ok(name) = operation.operands[0].as_name_str() {
+                        font_name = name.to_string();
+                    }
+                    if let Ok(size) = operation.operands[1].as_float() {
+                        font_size = size as f64;
                     }
                 }
-                "Td" | "TD" => {
-                    if operation.operands.len() >= 2 {
-                        let tx = operation.operands[0].as_float().map(|f| f as f64).unwrap_or(0.0);
-                        let ty = operation.operands[1].as_float().map(|f| f as f64).unwrap_or(0.0);
-                        x += tx;
-                        y += ty;
-                    }
+                "Td" | "TD" if operation.operands.len() >= 2 => {
+                    let tx = operation.operands[0].as_float().map(|f| f as f64).unwrap_or(0.0);
+                    let ty = operation.operands[1].as_float().map(|f| f as f64).unwrap_or(0.0);
+                    x += tx;
+                    y += ty;
                 }
-                "Tm" => {
-                    if operation.operands.len() >= 6 {
-                        let e = operation.operands[4].as_float().map(|f| f as f64).unwrap_or(0.0);
-                        let f = operation.operands[5].as_float().map(|f| f as f64).unwrap_or(0.0);
-                        x = e;
-                        y = f;
-                    }
+                "Tm" if operation.operands.len() >= 6 => {
+                    let e = operation.operands[4].as_float().map(|f| f as f64).unwrap_or(0.0);
+                    let f = operation.operands[5].as_float().map(|f| f as f64).unwrap_or(0.0);
+                    x = e;
+                    y = f;
                 }
-                "Tj" => {
-                    if !operation.operands.is_empty() {
-                        if let Ok(cow_str) = operation.operands[0].as_string() {
-                            let text = cow_str.into_owned();
-                            let mut cx = x;
-                            for c in text.chars() {
-                                let char_w = font_size * 0.6;
-                                let char_bbox = BBox::new(cx, y, cx + char_w, y + font_size);
-                                current_chars.push(Char::new(c.to_string(), char_bbox));
-                                cx += char_w;
-                            }
-                            x = cx;
+                "Tj" if !operation.operands.is_empty() => {
+                    if let Ok(cow_str) = operation.operands[0].as_string() {
+                        let text = cow_str.into_owned();
+                        let mut cx = x;
+                        for c in text.chars() {
+                            let char_w = font_size * 0.6;
+                            let char_bbox = BBox::new(cx, y, cx + char_w, y + font_size);
+                            current_chars.push(Char::new(c.to_string(), char_bbox));
+                            cx += char_w;
                         }
+                        x = cx;
                     }
                 }
                 "TJ" if !operation.operands.is_empty() => {

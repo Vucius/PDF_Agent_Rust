@@ -552,7 +552,7 @@ pub fn extract_text_boxes_from_prob_map(
     let is_logits = prob_map
         .iter()
         .take(512)
-        .any(|&v| v < -0.01 || v > 1.01);
+        .any(|&v| !v.is_nan() && !(-0.01..=1.01).contains(&v));
 
     let prob_at = |idx: usize| -> f32 {
         let v = prob_map[idx];

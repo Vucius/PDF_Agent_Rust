@@ -218,90 +218,89 @@ async fn download_and_verify_file(
 /// Downloads and SHA-256 verifies all 4 lightweight Apache 2.0 ONNX assets (~25.1 MB total)
 /// into `target_dir`. Respects `HF_ENDPOINT` for optional Hugging Face mirrors.
 pub fn download_lightweight_models_cmd(target_dir: PathBuf) -> Command<Message> {
-    Command::perform(
-        async move {
-            let base_url = std::env::var("HF_ENDPOINT")
-                .ok()
-                .map(|s| s.trim().trim_end_matches('/').to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "https://huggingface.co".to_string());
+    Command::perform(prepare_models(target_dir), Message::DownloadModelsResult)
+}
 
-            let client = reqwest::Client::builder()
-                .user_agent("pdf-agent-rust/0.1")
-                .build()
-                .map_err(|e| format!("Failed to initialize HTTP client: {}", e))?;
+pub async fn prepare_models(target_dir: PathBuf) -> Result<String, String> {
+    let base_url = std::env::var("HF_ENDPOINT")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "https://huggingface.co".to_string());
 
-            let mut downloaded_count = 0usize;
-            let mut verified_existing = 0usize;
+    let client = reqwest::Client::builder()
+        .user_agent("pdf-agent-rust/0.1")
+        .build()
+        .map_err(|e| format!("Failed to initialize HTTP client: {}", e))?;
 
-            for asset in LIGHTWEIGHT_MODEL_ASSETS {
-                let dest = target_dir.join(asset.rel_path);
-                let url = format!("{}/{}", base_url, asset.hf_path);
-                let downloaded = download_and_verify_file(&client, &url, &dest, asset.sha256)
-                    .await
-                    .map_err(|e| format!("{} — {}", asset.name, e))?;
-                if downloaded {
-                    downloaded_count += 1;
-                } else {
-                    verified_existing += 1;
-                }
-            }
+    let mut downloaded_count = 0usize;
+    let mut verified_existing = 0usize;
 
-            // Extract and verify ppocr_keys.txt from official PP-OCRv5_mobile_rec inference.yml
-            let dict_dest = target_dir.join(PPOCR_KEYS_REL_PATH);
-            if dict_dest.exists() && file_matches_sha256(&dict_dest, PPOCR_KEYS_SHA256) {
-                verified_existing += 1;
-            } else {
-                let yml_url = format!("{}/{}", base_url, REC_INFERENCE_YML_HF_PATH);
-                let resp = client
-                    .get(&yml_url)
-                    .timeout(Duration::from_secs(60))
-                    .send()
-                    .await
-                    .map_err(|e| format!("Network error downloading dictionary YAML: {}", e))?;
-                if !resp.status().is_success() {
-                    return Err(format!(
-                        "HTTP {} downloading dictionary from {}",
-                        resp.status(),
-                        yml_url
-                    ));
-                }
-                let yml_text = resp
-                    .text()
-                    .await
-                    .map_err(|e| format!("Failed reading dictionary YAML: {}", e))?;
-                let keys_txt = extract_ppocr_keys_from_yml(&yml_text);
-                let actual_sha = sha256_hex(keys_txt.as_bytes());
-                if !actual_sha.eq_ignore_ascii_case(PPOCR_KEYS_SHA256) {
-                    return Err(format!(
-                        "Dictionary SHA-256 mismatch: expected {}, got {}",
-                        PPOCR_KEYS_SHA256, actual_sha
-                    ));
-                }
-                if let Some(parent) = dict_dest.parent() {
-                    tokio::fs::create_dir_all(parent)
-                        .await
-                        .map_err(|e| format!("Failed creating {:?}: {}", parent, e))?;
-                }
-                let part = dict_dest.with_extension("part");
-                tokio::fs::write(&part, keys_txt.as_bytes())
-                    .await
-                    .map_err(|e| format!("Failed writing dictionary: {}", e))?;
-                tokio::fs::rename(&part, &dict_dest)
-                    .await
-                    .map_err(|e| format!("Failed finalizing dictionary: {}", e))?;
-                downloaded_count += 1;
-            }
+    for asset in LIGHTWEIGHT_MODEL_ASSETS {
+        let dest = target_dir.join(asset.rel_path);
+        let url = format!("{}/{}", base_url, asset.hf_path);
+        let downloaded = download_and_verify_file(&client, &url, &dest, asset.sha256)
+            .await
+            .map_err(|e| format!("{} — {}", asset.name, e))?;
+        if downloaded {
+            downloaded_count += 1;
+        } else {
+            verified_existing += 1;
+        }
+    }
 
-            Ok(format!(
-                "Models ready in {} (downloaded: {}, already verified: {}).",
-                target_dir.display(),
-                downloaded_count,
-                verified_existing
-            ))
-        },
-        Message::DownloadModelsResult,
-    )
+    // Extract and verify ppocr_keys.txt from official PP-OCRv5_mobile_rec inference.yml
+    let dict_dest = target_dir.join(PPOCR_KEYS_REL_PATH);
+    if dict_dest.exists() && file_matches_sha256(&dict_dest, PPOCR_KEYS_SHA256) {
+        verified_existing += 1;
+    } else {
+        let yml_url = format!("{}/{}", base_url, REC_INFERENCE_YML_HF_PATH);
+        let resp = client
+            .get(&yml_url)
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await
+            .map_err(|e| format!("Network error downloading dictionary YAML: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "HTTP {} downloading dictionary from {}",
+                resp.status(),
+                yml_url
+            ));
+        }
+        let yml_text = resp
+            .text()
+            .await
+            .map_err(|e| format!("Failed reading dictionary YAML: {}", e))?;
+        let keys_txt = extract_ppocr_keys_from_yml(&yml_text);
+        let actual_sha = sha256_hex(keys_txt.as_bytes());
+        if !actual_sha.eq_ignore_ascii_case(PPOCR_KEYS_SHA256) {
+            return Err(format!(
+                "Dictionary SHA-256 mismatch: expected {}, got {}",
+                PPOCR_KEYS_SHA256, actual_sha
+            ));
+        }
+        if let Some(parent) = dict_dest.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| format!("Failed creating {:?}: {}", parent, e))?;
+        }
+        let part = dict_dest.with_extension("part");
+        tokio::fs::write(&part, keys_txt.as_bytes())
+            .await
+            .map_err(|e| format!("Failed writing dictionary: {}", e))?;
+        tokio::fs::rename(&part, &dict_dest)
+            .await
+            .map_err(|e| format!("Failed finalizing dictionary: {}", e))?;
+        downloaded_count += 1;
+    }
+
+    Ok(format!(
+        "Models ready in {} (downloaded: {}, already verified: {}).",
+        target_dir.display(),
+        downloaded_count,
+        verified_existing
+    ))
 }
 
 #[cfg(test)]

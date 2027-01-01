@@ -48,6 +48,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Loading PDF: {:?}", args.input);
     let provider = PdfProvider::open_with_password(&args.input, args.password.as_deref())?;
 
+    if !pdf_agent_pdf::is_pdfium_available() {
+        eprintln!("Warning: PDFium unavailable. Fallback text may have incorrect spacing or encoding; OCR and image export require PDFium.");
+    }
+
     let mut config = PipelineConfig {
         ocr_mode: args.ocr_mode.clone(),
         output_format: args.format.clone(),
@@ -209,8 +213,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .output
         .unwrap_or_else(|| args.input.with_extension(default_ext));
 
-    println!("Writing output to: {:?}", output_path);
-    std::fs::write(&output_path, rendered)?;
+    for page in &document.pages {
+        if page.blocks.iter().all(|b| b.text.trim().is_empty()) {
+            eprintln!("Warning: no content extracted on page {}.", page.index + 1);
+        }
+    }
 
     if let Some(parent) = output_path.parent() {
         let asset_dir = if parent.as_os_str().is_empty() {
@@ -218,18 +225,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             parent
         };
-        if let Ok(exported_imgs) =
-            pdf_agent_pdf::export_document_images(&provider, &document, asset_dir, 150)
-        {
-            if exported_imgs > 0 {
-                println!(
-                    "Exported {} extracted figure(s) into {:?}/assets",
-                    exported_imgs, asset_dir
-                );
-            }
+        let exported_imgs =
+            pdf_agent_pdf::export_document_images(&provider, &document, asset_dir, 150)?;
+        if exported_imgs > 0 {
+            println!("Exported {} extracted figure(s) into {:?}/assets", exported_imgs, asset_dir);
         }
     }
 
+    println!("Writing output to: {:?}", output_path);
+    std::fs::write(&output_path, rendered)?;
     println!("Conversion completed successfully!");
     Ok(())
 }

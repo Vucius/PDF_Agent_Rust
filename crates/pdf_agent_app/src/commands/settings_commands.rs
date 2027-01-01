@@ -57,6 +57,16 @@ pub struct RuntimeReadiness {
 }
 
 impl RuntimeReadiness {
+    pub fn warning(&self) -> Option<&'static str> {
+        if !self.pdfium_ready {
+            Some("PDFium unavailable. OCR and preview disabled. On Windows use Start-PDF-Agent.cmd.")
+        } else if !(self.layout_ready && self.detection_ready && self.recognition_ready && self.dict_ready) {
+            Some("Missing layout or OCR assets. Open Settings to download and verify models.")
+        } else {
+            None
+        }
+    }
+
     pub fn probe(config: &PipelineConfig) -> Self {
         let models_dir = config.models.resolve_models_dir();
         let layout_ready = config.models.layout_candidates().iter().any(|p| p.exists());
@@ -401,6 +411,19 @@ mod tests {
             doc.pages[1].blocks[0].block_type,
             pdf_agent_core::schema::block_type::BlockType::Table
         );
+    }
+
+    #[test]
+    fn reports_missing_runtime_components() {
+        let mut state = RuntimeReadiness {
+            pdfium_ready: false, models_dir: PathBuf::new(),
+            layout_ready: true, detection_ready: true, recognition_ready: true, dict_ready: false,
+        };
+        assert!(state.warning().unwrap().contains("PDFium"));
+        state.pdfium_ready = true;
+        assert!(state.warning().unwrap().contains("OCR"));
+        state.dict_ready = true;
+        assert_eq!(state.warning(), None);
     }
 
     #[test]

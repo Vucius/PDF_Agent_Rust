@@ -15,6 +15,9 @@ impl DocumentRenderer for MarkdownRenderer {
         for page in &document.pages {
             output.push_str(&format!("<!-- Page {} -->\n\n", page.index + 1));
 
+            if page.blocks.iter().all(|b| b.text.trim().is_empty()) {
+                output.push_str("<!-- No content extracted on this page. Check source or OCR. -->\n\n");
+            }
             let mut in_list = false;
 
             for block in &page.blocks {
@@ -29,6 +32,13 @@ impl DocumentRenderer for MarkdownRenderer {
                         in_list = false;
                     }
 
+                    if block.needs_review && matches!(block.block_type, BlockType::Equation | BlockType::Table | BlockType::Image) {
+                        let b = block.bbox;
+                        output.push_str(&format!(
+                            "<!-- Review page {}, PDF points [{:.1}, {:.1}, {:.1}, {:.1}] -->\n\n",
+                            page.index + 1, b.x0, b.y0, b.x1, b.y1
+                        ));
+                    }
                     match block.block_type {
                         BlockType::Heading1 => {
                             output.push_str(&format!("# {}\n\n", block.text.trim()));
