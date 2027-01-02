@@ -143,7 +143,7 @@ fn insert_inline(
     Ok(true)
 }
 
-fn predict(
+pub(super) fn predict(
     model: &mut dyn FormulaRecognizer,
     image: &PageImage,
     cancel: &CancelToken,
@@ -261,6 +261,39 @@ fn suspect(b: &Block, width: f64, math_page: bool) -> bool {
             && (b.bbox.x0 + b.bbox.x1 - width).abs() < 0.25 * width)
 }
 
+// CTC may split a handwritten fraction into multiple garbled text spans.
+// Only probe isolated fragments in a column dominated by display equations.
+fn compact_candidate(b: &Block, known: &[BBox], width: f64) -> bool {
+    if known.len() < 3
+        || b.block_type != BlockType::Text
+        || b.lines.len() > 3
+        || b.text.chars().count() > 12
+        || b.bbox.height() < 20.
+        || b.bbox.width() > width * 0.25
+    {
+        return false;
+    }
+    let mid = (b.bbox.x0 + b.bbox.x1) / 2.;
+    if known.iter().filter(|r| r.x0 <= mid && mid <= r.x1).count() < 3 {
+        return false;
+    }
+    let symbols = b.text.contains(['+', '-', '=', '∑', '√', '/', '\\']);
+    let letters = (1..=3).contains(&b.text.len()) && b.text.chars().all(|c| c.is_ascii_uppercase());
+    (symbols && b.confidence < 0.75) || letters
+}
+
+fn verified_fragment(b: &Block, latex: &str, score: f32) -> bool {
+    if score < 0.85 {
+        return false;
+    }
+    let same = latex
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .eq(b.text.chars());
+    (same && b.text.chars().all(|c| c.is_ascii_uppercase()))
+        || (latex.contains("\\frac") && latex.contains("\\sqrt"))
+}
+
 fn strong_math(s: &str, score: f32) -> bool {
     score >= 0.90
         && ["\\sqrt", "\\frac", "\\sum", "\\int", "\\prod"]
@@ -268,7 +301,7 @@ fn strong_math(s: &str, score: f32) -> bool {
             .any(|op| s.contains(op))
 }
 
-fn formula_crop(block: &Block) -> bool {
+pub(super) fn formula_crop(block: &Block) -> bool {
     block.block_type == BlockType::Image
         && !block.id.ends_with("_formula_source")
         && block.text.contains("_formula")
@@ -316,6 +349,7 @@ pub(super) fn recognize_scans(
                     continue;
                 }
             };
+        super::scan_rows::detach_prose(&mut page.blocks);
         supplement(page, &image, model.as_mut(), cancel)?;
         let known: Vec<_> = page
             .blocks
@@ -326,9 +360,14 @@ pub(super) fn recognize_scans(
         let mut budget = 4;
         let mut blocks = Vec::with_capacity(page.blocks.len());
         let mut recovered = Vec::new();
-        for (idx, mut block) in std::mem::take(&mut page.blocks).into_iter().enumerate() {
+        let mut pending = std::mem::take(&mut page.blocks)
+            .into_iter()
+            .enumerate()
+            .peekable();
+        while let Some((idx, mut block)) = pending.next() {
+            let compact = compact_candidate(&block, &known, page.width);
             let rescue = budget > 0
-                && suspect(&block, page.width, !known.is_empty())
+                && (compact || suspect(&block, page.width, !known.is_empty()))
                 && !known.iter().any(|b| covered(block.bbox, *b));
             if !formula_crop(&block) && !rescue {
                 blocks.push(block);
@@ -344,8 +383,35 @@ pub(super) fn recognize_scans(
                 blocks.push(block);
                 continue;
             };
-            let result = predict(model.as_mut(), &crop, cancel)?;
-            if let Some((latex, score)) = result.filter(|(s, p)| !rescue || strong_math(s, *p)) {
+            let scale = image.height as f64 / page.height;
+            let mut result = None;
+            if !rescue {
+                let next = pending.peek().map(|(_, b)| b);
+                if let Some((joint, union)) =
+                    super::scan_rows::joint_crop(&block, next, &image, page.width, page.height)
+                {
+                    result = super::scan_rows::aligned(&joint, scale, model.as_mut(), cancel)?;
+                    if result.is_some() {
+                        if let Some((_, extra)) = pending.next() {
+                            block.lines.extend(extra.lines);
+                            block.bbox = union;
+                        }
+                    }
+                }
+            }
+            if result.is_none() {
+                result = predict(model.as_mut(), &crop, cancel)?;
+                let complete = result
+                    .as_ref()
+                    .is_some_and(|(s, _)| s.contains("\\begin{aligned}"));
+                if !rescue && !complete {
+                    result =
+                        super::scan_rows::aligned(&crop, scale, model.as_mut(), cancel)?.or(result);
+                }
+            }
+            if let Some((latex, score)) = result.filter(|(s, p)| {
+                !rescue || strong_math(s, *p) || (compact && verified_fragment(&block, s, *p))
+            }) {
                 if rescue {
                     block.block_type = BlockType::Image;
                     block.text = format!("assets/p{}_formula_rescue{idx}.png", page.index + 1);

@@ -59,6 +59,31 @@ MIXED = {
 }
 
 
+def check_deskew(text):
+    # The same derivations with opposite tilts and one upright control.
+    expected = [
+        r"\begin{aligned}g(x)&=(x+1)(x-1)\\&=x^{2}-x+x-1\\&=x^{2}-1\end{aligned}",
+        r"\begin{aligned}I&=\int_{0}^{1}x^{2}dx\\&=\frac{1}{3}\end{aligned}",
+        r"z=\sqrt{a^{2}+b^{2}}",
+    ]
+    pages = re.split(r"(?m)^<!-- Page \d+ -->$", text)[1:]
+    for number, page in enumerate(pages, 1):
+        formulas = re.findall(r"\$\$\n(.*?)\n\$\$", page, re.S)
+        actual = [re.sub(r"\\[!,;]|\s", "", expr) for expr in formulas]
+        require(actual == expected, f"Page {number}: incorrect derivation {actual!r}")
+        require(page.count("[Original formula]") == 3, f"Page {number}: duplicate/missing source")
+        prose = re.split(r"\$\$\n.*?\n\$\$", page, flags=re.S)
+        for idx, phrase in [(0, "The following calculation uses the product rule."),
+                            (0, "Each line contributes to the same expression."),
+                            (1, "terms cancel exactly."),
+                            (1, "An independent result follows below."),
+                            (2, "This sentence must remain outside the equation."),
+                            (2, "A new paragraph begins here.")]:
+            require(phrase in prose[idx] and page.count(phrase) == 1,
+                    f"Page {number}: misplaced or missing {phrase}")
+    print("Deskew: 9 formula blocks and surrounding prose verified.")
+
+
 def check_mixed(pdf, text):
     def compact(expr):
         return re.sub(r"\\[!,]|\s", "", expr)
@@ -131,6 +156,7 @@ def main():
         (FIXTURES / "scanned_calculus.pdf", 2, [
             "p1_formula1.png", "(1)", "p1_formula2.png", "(2)", "p1_formula3.png", "(3)",
             "p1_formula4.png", "(4)", "p1_scan.png", "p2_formula1.png", "p2_scan.png"]),
+        (FIXTURES / "scanned_skew.pdf", 3, []),
         (FIXTURES / "scanned_mixed.pdf", 1, [
             "The identity $", "$ holds for this triangle.", "We define $", "$ for every real number.",
             "A note in blue ink follows.", "This sentence has no mathematics."]),
@@ -160,6 +186,8 @@ def main():
         text = convert(args.cli.resolve(), pdf.resolve(), args.output.resolve(), count)
         if pdf.name == "scanned_image_only.pdf":
             require("[Original scan, page 1](assets/p1_scan.png)" in text, "Missing full scan link")
+        if pdf.name == "scanned_skew.pdf":
+            check_deskew(text)
         if pdf.name in MIXED:
             check_mixed(pdf, text)
         if pdf.name in EXPECTED:

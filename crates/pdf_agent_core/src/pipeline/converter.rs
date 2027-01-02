@@ -106,6 +106,13 @@ impl PdfConverter {
 
         // 1. Loading PDF, Layout Analysis, and Hybrid Native/OCR Extraction with per-page progress
         send_progress(PipelineStage::LoadingPdf, 0);
+        let mode = ctx.config.ocr_mode.trim().to_ascii_lowercase();
+        let scans = super::deskew::ScanView::new(provider);
+        let provider: &dyn DocumentProvider = if matches!(mode.as_str(), "never" | "vlm") {
+            provider
+        } else {
+            &scans
+        };
         let builder = TextDocumentBuilder;
         let mut document =
             builder.build_with_progress(provider, ctx, Some(cancel_token), |stage, page_num| {
@@ -125,10 +132,11 @@ impl PdfConverter {
             processor.process(&mut document, ctx)?;
         }
 
-        let mode = ctx.config.ocr_mode.trim().to_ascii_lowercase();
         if !matches!(mode.as_str(), "never" | "vlm") {
             super::formula_ocr::recognize_scans(&mut document, provider, ctx, cancel_token)?;
         }
+
+        scans.restore(&mut document);
 
         // 3. Rendering according to configured output_format ("markdown" | "json" | "html")
         send_progress(PipelineStage::Rendering, total_pages);

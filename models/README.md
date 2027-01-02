@@ -74,15 +74,18 @@ backend just because the files are cached. For manual installations point
 
 This mode tries the handwriting recognizer first on each candidate. Ink bounds,
 grayscale resizing and 16-pixel padding feed a cached eight-layer decoder with a
-256-step limit. Below a mean token score of 0.80, on malformed LaTeX, or if the
+256-step limit. A weak or malformed result triggers a second pass at a smaller
+input area. A valid first reading is replaced only if the alternative scores
+at least 0.01 higher and preserves the number of equal signs or adds more.
+Below a mean token score of 0.80, on malformed LaTeX, or if the
 optional backend fails, the ordinary Pix2Text recognizer takes over. These are
 heuristic gates, not probabilities of a correct transcription.
 
 ### Reproduce the optional handwriting comparison
 
 Run from the repository root with Python 3.9+ and Pillow. The script downloads
-the first six public JPEGs from the [CROHME2019 test split](https://huggingface.co/datasets/Kitajiang/test2_CROHME2019),
-checks their hashes, creates an image-only PDF and runs the CLI twice. The
+the first 24 public JPEGs from the [CROHME2019 test split](https://huggingface.co/datasets/Kitajiang/test2_CROHME2019),
+checks their hashes, builds three raster-only PDFs and runs the local CLI. The
 samples stay under the specified new output directory. A changed dataset viewer
 encoding can require a new audit of the image hashes.
 
@@ -93,11 +96,13 @@ $env:PDFIUM_DYNAMIC_LIB_PATH = (Resolve-Path .pdf-agent-runtime/pdfium-8244/bin/
 python -B scripts/check_handwriting.py target/handwriting-comparison
 ```
 
-The small development comparison checks detection of all six crops, and reports
-each discrepancy after normalizing spacing, single-character scripts and
-`\ne` versus `\neq`. The current default matches 3/6 and the optional backend
-matches 5/6. The fifth expression confuses gamma with r. These examples guided
-development and are not an independent accuracy benchmark.
+The comparison normalizes spacing, braces around single-character scripts
+and equivalent inequality commands. On the original six samples the default
+backend matched 3/6 and handwriting mode matched 6/6. The latter matched 12/12
+additional development examples and 5/6 separately held-out examples. Sample
+23 was missed during formula detection. Ordered comparison counts a missing
+formula as a miss without shifting all subsequent results. These small sets
+do not estimate overall handwriting accuracy.
 
 ### Input / Output Conventions
 

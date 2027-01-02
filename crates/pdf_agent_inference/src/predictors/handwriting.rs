@@ -20,7 +20,7 @@ fn error(e: impl std::fmt::Display) -> Error {
     Error::Inference(format!("Screen2TeX: {e}"))
 }
 
-fn prepare(rgb: &RgbImage) -> Option<ndarray::Array4<f32>> {
+fn prepare(rgb: &RgbImage, area: f64) -> Option<ndarray::Array4<f32>> {
     let mut gray = GrayImage::from_fn(rgb.width(), rgb.height(), |x, y| {
         let [r, g, b] = rgb.get_pixel(x, y).0.map(u32::from);
         image::Luma([((299 * r + 587 * g + 114 * b + 500) / 1000) as u8])
@@ -57,11 +57,7 @@ fn prepare(rgb: &RgbImage) -> Option<ndarray::Array4<f32>> {
     let h = (y1 + margin).min(h) - y0;
     gray = imageops::crop_imm(&gray, x0, y0, w, h).to_image();
     let (w, h) = (w as f64, h as f64);
-    let scale = (80000. / (w * h))
-        .sqrt()
-        .min(3.)
-        .max(32. / h)
-        .min(1600. / w);
+    let scale = (area / (w * h)).sqrt().min(3.).max(32. / h).min(1600. / w);
     let w = (w * scale).round_ties_even().max(1.) as u32;
     let h = (h * scale).round_ties_even().max(1.) as u32;
     if h > 1024 {
@@ -105,6 +101,24 @@ fn join(tokens: &[&str]) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+// The decoder sometimes spells "lim" as three ordinary variables. Only
+// restore the operator at a token boundary with an explicit approach index.
+fn limit_operator(s: String) -> String {
+    let Some((before, after)) = s.split_once("lim_{") else {
+        return s;
+    };
+    if before.ends_with(|c: char| c.is_ascii_alphabetic() || c == '\\') {
+        return s;
+    }
+    if after
+        .split_once('}')
+        .is_some_and(|(index, _)| index.contains("\\to") || index.contains("\\rightarrow"))
+    {
+        return format!("{before}\\lim_{{{after}");
+    }
+    s
+}
+
 impl Handwriting {
     pub(super) fn load(path: &Path) -> Result<Self> {
         let vocab: serde_json::Value =
@@ -127,7 +141,38 @@ impl Handwriting {
         rgb: &RgbImage,
         cancel: &CancelToken,
     ) -> Result<Option<(String, f32)>> {
-        let Some(pixels) = prepare(rgb) else {
+        let primary = self.decode(rgb, cancel, 80000.)?;
+        if primary
+            .as_ref()
+            .is_some_and(|(s, p)| *p >= 0.88 && super::formula::valid_latex(s))
+        {
+            return Ok(primary);
+        }
+        // Re-sample thin, broken strokes with a wider interpolation footprint.
+        // Keep the original unless a complete alternative is measurably better.
+        let alternative = match self.decode(rgb, cancel, 42000.) {
+            Ok(Some(candidate)) if super::formula::valid_latex(&candidate.0) => candidate,
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            _ => return Ok(primary),
+        };
+        if let Some((text, score)) = &primary {
+            if super::formula::valid_latex(text)
+                && (alternative.1 < score + 0.01
+                    || alternative.0.matches('=').count() < text.matches('=').count())
+            {
+                return Ok(primary);
+            }
+        }
+        Ok(Some(alternative))
+    }
+
+    fn decode(
+        &mut self,
+        rgb: &RgbImage,
+        cancel: &CancelToken,
+        area: f64,
+    ) -> Result<Option<(String, f32)>> {
+        let Some(pixels) = prepare(rgb, area) else {
             return Ok(None);
         };
         let input = Tensor::from_array(pixels).map_err(error)?;
@@ -164,7 +209,7 @@ impl Handwriting {
             loss += scores.iter().map(|s| (s - peak).exp()).sum::<f32>().ln();
             if best == 2 {
                 let score = (-loss / step as f32).exp();
-                return Ok(join(&tokens).map(|text| (text, score)));
+                return Ok(join(&tokens).map(|text| (limit_operator(text), score)));
             }
             if best < 4 {
                 return Ok(None);
@@ -203,6 +248,6 @@ mod tests {
 
     #[test]
     fn empty_scan_is_not_a_formula() {
-        assert!(prepare(&RgbImage::new(112, 40)).is_none());
+        assert!(prepare(&RgbImage::new(112, 40), 80000.).is_none());
     }
 }

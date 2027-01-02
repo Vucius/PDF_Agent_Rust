@@ -324,7 +324,7 @@ fn group_tail(s: &str) -> Option<&str> {
     None
 }
 
-fn valid_latex(s: &str) -> bool {
+pub(super) fn valid_latex(s: &str) -> bool {
     if s.is_empty()
         || s.contains(['$', '%', '\0'])
         || s.contains("<!--")

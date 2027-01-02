@@ -82,7 +82,7 @@ Smoke opens an iced window, renders the first page of the scanned fixture,
 runs the normal conversion job, checks the recognized title and, when installed, the math model's fraction in Markdown and
 closes. It skips saved settings, keyring access and history writes. Test also
 runs the workspace tests with mandatory PDFium. The optional paper directory
-adds twelve CLI export checks plus three image-only fallback checks using Python 3.9+ and a fresh target subdirectory.
+adds thirteen CLI export checks plus three image-only fallback checks using Python 3.9+ and a fresh target subdirectory.
 
 ### Equation recovery
 
@@ -111,8 +111,19 @@ For **non-commercial handwriting recognition**, run
 handwriting comparison](models/README.md#optional-handwriting-mode). Review
 signs, scripts and similar letters against the original scan.
 
-The default regression checks 18 display and 4 inline expressions across six
-raster-only math fixtures. Cases include a three-row derivation, 100 DPI
+Image-only scans with several clear baselines are automatically deskewed
+during local conversion. The search covers ±10 degrees in 0.25-degree steps.
+A weak peak, near-horizontal page or sparse scan is left alone. The original
+PDF, source images and PDF-point coordinates stay in their original orientation.
+This does not handle perspective distortion or sideways pages.
+
+For display math, the converter separates clear OCR prose above or below the
+math rows. It checks whitespace and leading equality signs before reading
+continuations individually. It emits a single `aligned` block only after
+verifying all rows, and retains the original prediction or source crop otherwise.
+
+The default regression checks 27 display and 4 inline expressions across seven
+raster-only math fixtures. Cases include a three-row derivation at +4.5, -6 and 0 degrees, 100 DPI
 compression, faint Gaussian-blurred formulas, pen strokes, two formulas on one
 line and adjacent ordinary text. Three fallback runs check source preservation.
 The suite also checks the order of selected native IR3 derivations.
