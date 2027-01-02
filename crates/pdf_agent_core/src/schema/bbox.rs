@@ -30,6 +30,14 @@ impl BBox {
         }
     }
 
+    pub fn coverage_of_smaller(&self, other: &BBox) -> f64 {
+        let area = (self.width()*self.height()).min(other.width()*other.height());
+        if !self.overlaps(other) || area <= 0.0 {return 0.0;}
+        let w = self.x1.min(other.x1) - self.x0.max(other.x0);
+        let h = self.y1.min(other.y1) - self.y0.max(other.y0);
+        w*h/area
+    }
+
     pub fn overlaps(&self, other: &BBox) -> bool {
         self.x0 < other.x1 && self.x1 > other.x0 && self.y0 < other.y1 && self.y1 > other.y0
     }

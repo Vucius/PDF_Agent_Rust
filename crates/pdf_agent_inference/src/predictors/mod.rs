@@ -1,4 +1,6 @@
 mod formula;
+mod formula_detection;
+mod handwriting;
 pub mod layout_predictor;
 pub mod ocr_predictor;
 pub mod detection_predictor;

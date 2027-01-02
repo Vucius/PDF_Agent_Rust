@@ -46,6 +46,59 @@ encoder hidden states. Decoding is bounded to 256 steps per region. A geometric
 mean token probability below 0.85 triggers image fallback. This score is not
 a calibrated estimate of mathematical correctness.
 
+### Math detection
+
+The separate [Pix2Text-MFD](https://huggingface.co/breezedeus/pix2text-mfd)
+detector uses [this pinned ONNX file](https://huggingface.co/breezedeus/pix2text-mfd/resolve/fc3797af79391c32ed0d56f8b5f437b5a49271be/mfd-v20240618.onnx)
+as `formula/mfd.onnx` (44.6 MB, SHA-256
+`51a8854743b17ae654729af8db82a630c1ccfa06debf4856c8b28055f87d02c1`).
+The model card lists MIT while the embedded ONNX metadata names AGPL-3.0.
+Check the applicable upstream terms before redistribution. No weights are bundled.
+If this detector is unavailable, layout crops and the bounded OCR rescue pass
+still work. Detection uses a 1280-pixel long edge, stride-32 padding and
+overlap suppression. Up to 96 regions are retained per page. A separate check
+tries up to four short or symbol-bearing OCR lines on each scan.
+
+### Optional handwriting mode
+
+For non-commercial use, Windows users can opt into Wei Zhuo's
+[Screen2TeX-Student-104M](https://huggingface.co/wei2hu0/screen2tex-student-104m)
+with `.\scripts\start-windows.ps1 -Handwriting`. The launcher pins the
+encoder, single-step decoder, vocabulary and license from revision
+`669316ba1d567edcafa84034f6b491aeef4b9f22`. These files are licensed under
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) and
+download only with the switch. The ordinary launcher does not enable this
+backend just because the files are cached. For manual installations point
+`PDF_AGENT_HANDWRITING_DIR` at the folder containing `encoder.int8.onnx`,
+`decoder.int8.onnx` and `vocab.json`. Keep the base and Pix2Text assets available.
+
+This mode tries the handwriting recognizer first on each candidate. Ink bounds,
+grayscale resizing and 16-pixel padding feed a cached eight-layer decoder with a
+256-step limit. Below a mean token score of 0.80, on malformed LaTeX, or if the
+optional backend fails, the ordinary Pix2Text recognizer takes over. These are
+heuristic gates, not probabilities of a correct transcription.
+
+### Reproduce the optional handwriting comparison
+
+Run from the repository root with Python 3.9+ and Pillow. The script downloads
+the first six public JPEGs from the [CROHME2019 test split](https://huggingface.co/datasets/Kitajiang/test2_CROHME2019),
+checks their hashes, creates an image-only PDF and runs the CLI twice. The
+samples stay under the specified new output directory. A changed dataset viewer
+encoding can require a new audit of the image hashes.
+
+```powershell
+.\scripts\start-windows.ps1 -Mode Prepare -Handwriting
+$env:PDF_AGENT_MODELS_DIR = (Resolve-Path .pdf-agent-runtime/models).Path
+$env:PDFIUM_DYNAMIC_LIB_PATH = (Resolve-Path .pdf-agent-runtime/pdfium-8244/bin/pdfium.dll).Path
+python -B scripts/check_handwriting.py target/handwriting-comparison
+```
+
+The small development comparison checks detection of all six crops, and reports
+each discrepancy after normalizing spacing, single-character scripts and
+`\ne` versus `\neq`. The current default matches 3/6 and the optional backend
+matches 5/6. The fifth expression confuses gamma with r. These examples guided
+development and are not an independent accuracy benchmark.
+
 ### Input / Output Conventions
 
 - **`PP-DocLayout-S` / `M`** (2-input PicoDet-GFL): `image` `[1, 3, 480, 480]` (or `640×640`) ImageNet RGB + `scale_factor` `[1, 2]` → `[N, 6]` (`class_id, score, x0, y0, x1, y1`)

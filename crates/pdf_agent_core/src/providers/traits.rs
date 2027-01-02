@@ -237,8 +237,23 @@ use std::sync::Arc;
 
 use crate::pipeline::cancel_token::CancelToken;
 
+#[derive(Debug, Clone, Copy)]
+pub struct FormulaRegion {
+    pub bbox: BBox,
+    pub inline: bool,
+    pub confidence: f32,
+}
+
 /// A conversion-scoped recognizer for isolated mathematical expressions.
 pub trait FormulaRecognizer {
+    fn detect(&mut self, _image: &PageImage, _width: f64, _height: f64) -> Result<Vec<FormulaRegion>> {
+        Ok(Vec::new())
+    }
+
+    fn read_fragment(&self, _image: &PageImage) -> Option<String> {
+        None
+    }
+
     fn recognize(&mut self, image: &PageImage, cancel: &CancelToken) -> Result<Option<(String, f32)>>;
 }
 

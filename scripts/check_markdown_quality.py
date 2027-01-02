@@ -45,6 +45,35 @@ EXPECTED = {
 }
 
 
+# These scans exercise low contrast, original blue pen strokes, multiple
+# equations in a sentence, and prose that must remain ordinary text.
+MIXED = {
+    "scanned_mixed.pdf": (
+        [r"a^{2}+b^{2}=c^{2}", r"f(x)=x^{3}-2x"],
+        [r"\int_{0}^{1}x^{2}dx={\textstyle\frac{1}{3}}", r"y=x^{2}+3",
+         r"S_{n}=\sum_{i\mathop{=}1}^{n}i^{2}"]),
+    "scanned_inline.pdf": ([r"x^{2}+y^{2}=r^{2}", "y=2x"], []),
+    "scanned_faint.pdf": ([], [
+        r"\frac{x^{2}+1}{x+2}=y", r"\int_{0}^{1}x^{3}dx=\frac{1}{4}",
+        r"x^{2}+y^{2}=r^{2}", r"S=\sum_{k=1}^{n}k^{2}"]),
+}
+
+
+def check_mixed(pdf, text):
+    def compact(expr):
+        return re.sub(r"\\[!,]|\s", "", expr)
+
+    display = re.findall(r"\$\$\n(.*?)\n\$\$", text, re.S)
+    prose = re.sub(r"\$\$\n.*?\n\$\$", "", text, flags=re.S)
+    inline = re.findall(r"\$([^$\n]+)\$", prose)
+    actual = (list(map(compact, inline)), list(map(compact, display)))
+    require(actual == MIXED[pdf.name], f"{pdf}: wrong placement or content {actual}")
+    count = len(display) + len(inline)
+    require(text.count("[Original formula]") == count, f"{pdf}: missing or duplicate sources")
+    require("![Image]" not in text and "[Original scan, page 1]" in text, f"{pdf}: wrong images")
+    print(f"{pdf.name}: {len(display)} display, {len(inline)} inline matched", flush=True)
+
+
 def check_formulas(pdf, text):
     expressions = re.findall(r"\$\$\n(.*?)\n\$\$", text, re.S)
     actual = [re.sub(r"\\(?:left|right|!|,)|\s", "", s) for s in expressions]
@@ -54,12 +83,16 @@ def check_formulas(pdf, text):
     print(f"{pdf.name}: {len(actual)} formula blocks matched", flush=True)
 
 
-def convert(cli, pdf, dest, page_count, fallback=False):
+def convert(cli, pdf, dest, page_count, fallback=False, handwriting=None):
     env = os.environ.copy()
+    # Printed formula references target the default decoder.
+    env.pop("PDF_AGENT_HANDWRITING_DIR", None)
+    if handwriting:
+        env["PDF_AGENT_HANDWRITING_DIR"] = str(handwriting)
     if fallback:
         env["PDF_AGENT_FORMULA_OCR"] = "off"
     folder = dest / (pdf.stem + ("_fallback" if fallback else ""))
-    folder.mkdir()
+    folder.mkdir(parents=True)
     output = folder / (pdf.stem + ".md")
     subprocess.run([cli, "--input", pdf, "--output", output, "--ocr-mode", "auto"],
                    cwd=ROOT, check=True, env=env)
@@ -98,6 +131,13 @@ def main():
         (FIXTURES / "scanned_calculus.pdf", 2, [
             "p1_formula1.png", "(1)", "p1_formula2.png", "(2)", "p1_formula3.png", "(3)",
             "p1_formula4.png", "(4)", "p1_scan.png", "p2_formula1.png", "p2_scan.png"]),
+        (FIXTURES / "scanned_mixed.pdf", 1, [
+            "The identity $", "$ holds for this triangle.", "We define $", "$ for every real number.",
+            "A note in blue ink follows.", "This sentence has no mathematics."]),
+        (FIXTURES / "scanned_inline.pdf", 1, [
+            "Using $", "$ and $", "$ gives the result.", "Seven groups completed the test in 2025.",
+            "Revision 3.14 was used for the final experiment."]),
+        (FIXTURES / "scanned_faint.pdf", 1, ["Consider the following expression."]),
         (FIXTURES / "two_col_and_table.pdf", 1, [
             "LEFT_COL_SECOND_SENTENCE", "RIGHT_COL_FIRST_SENTENCE",
             "| Component | Backend | License |"]),
@@ -120,6 +160,8 @@ def main():
         text = convert(args.cli.resolve(), pdf.resolve(), args.output.resolve(), count)
         if pdf.name == "scanned_image_only.pdf":
             require("[Original scan, page 1](assets/p1_scan.png)" in text, "Missing full scan link")
+        if pdf.name in MIXED:
+            check_mixed(pdf, text)
         if pdf.name in EXPECTED:
             check_formulas(pdf, text)
             fallback = convert(args.cli.resolve(), pdf.resolve(), args.output.resolve(), count, fallback=True)

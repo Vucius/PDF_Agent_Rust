@@ -202,14 +202,14 @@ pub fn view<'a>(
         status_badge("OCR Detection (PP-OCRv5 Det)", readiness.detection_ready),
         status_badge("OCR Recognition (PP-OCRv5 Rec)", readiness.recognition_ready),
         status_badge("OCR Dictionary (ppocr_keys.txt)", readiness.dict_ready),
-        status_badge("Formula OCR (Pix2Text-MFR, optional)",
+        status_badge("Math recognition + detection (optional)",
             crate::commands::model_download::formula_available(&readiness.models_dir)),
         Space::with_height(8),
         {
             let mut dl_btn = button(if is_downloading_models {
                 "Downloading & Verifying Models..."
             } else {
-                "Download / Verify OCR + Math Models (~143 MB, Apache 2.0 / MIT)"
+                "Download / Verify OCR + Math Models (~188 MB, see models/README.md)"
             })
             .padding(8);
             if !is_downloading_models {

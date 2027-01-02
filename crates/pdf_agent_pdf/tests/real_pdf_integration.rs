@@ -207,6 +207,9 @@ fn math_fixtures_have_no_native_text_layer() -> Result<(), Box<dyn std::error::E
     for (name, pages) in [
         ("scanned_equation.pdf", 1),
         ("scanned_calculus.pdf", 2),
+        ("scanned_mixed.pdf", 1),
+        ("scanned_faint.pdf", 1),
+        ("scanned_inline.pdf", 1),
         ("scanned_low_res.pdf", 1),
     ] {
         let provider = PdfProvider::open(fixture_path(name))?;

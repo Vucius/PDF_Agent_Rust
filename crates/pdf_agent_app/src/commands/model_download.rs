@@ -31,7 +31,7 @@ pub const LIGHTWEIGHT_MODEL_ASSETS: &[ModelAssetSpec] = &[
     },
 ];
 
-// MIT-licensed Pix2Text-MFR. Keep encoder, decoder and vocabulary on the same revision.
+// The detector is optional and uses a separate pinned upstream revision.
 const FORMULA_ASSETS: &[ModelAssetSpec] = &[
     ModelAssetSpec {
         name: "Pix2Text-MFR encoder_model.onnx",
@@ -50,6 +50,12 @@ const FORMULA_ASSETS: &[ModelAssetSpec] = &[
         rel_path: "formula/tokenizer.json",
         hf_path: "breezedeus/pix2text-mfr/resolve/bea257edb2653f2ae413b084f2ac0e8299d08df0/tokenizer.json",
         sha256: "3e2ab757277d22639bec28c9d7972e352d3d1dba223051fa674002dc5ab64df3",
+    },
+    ModelAssetSpec {
+        name: "Pix2Text-MFD detector",
+        rel_path: "formula/mfd.onnx",
+        hf_path: "breezedeus/pix2text-mfd/resolve/fc3797af79391c32ed0d56f8b5f437b5a49271be/mfd-v20240618.onnx",
+        sha256: "51a8854743b17ae654729af8db82a630c1ccfa06debf4856c8b28055f87d02c1",
     },
 ];
 
@@ -265,7 +271,7 @@ pub async fn prepare_models(target_dir: PathBuf) -> Result<String, String> {
     let mut formula_status = "Formula OCR disabled.".to_owned();
     let formula_enabled = std::env::var("PDF_AGENT_FORMULA_OCR").as_deref() != Ok("off");
     let optional = if formula_enabled {
-        formula_status = "Pix2Text-MFR verified.".to_owned();
+        formula_status = "Pix2Text-MFR and MFD verified.".to_owned();
         FORMULA_ASSETS
     } else {
         &[]
@@ -278,7 +284,7 @@ pub async fn prepare_models(target_dir: PathBuf) -> Result<String, String> {
             // Offline with only base models cached: a missing file prevents the
             // recognizer from loading. Never ignore a failed check on an existing file.
             Err(e) if asset.rel_path.starts_with("formula/") && !dest.exists() => {
-                formula_status = format!("Formula OCR unavailable, retaining crops. {}: {e}", asset.name);
+                formula_status = format!("Optional model unavailable. {}: {e}", asset.name);
                 break;
             }
             Err(e) => return Err(format!("{} — {}", asset.name, e)),

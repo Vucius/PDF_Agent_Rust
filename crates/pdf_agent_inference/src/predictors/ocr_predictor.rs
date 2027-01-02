@@ -50,7 +50,7 @@ impl OcrProvider for OcrPredictor {
         if !dir.is_dir() || std::env::var("PDF_AGENT_FORMULA_OCR").as_deref() == Ok("off") {
             return Ok(None);
         }
-        Ok(Some(Box::new(super::formula::Pix2Text::load(&dir)?)))
+        Ok(Some(Box::new(super::formula::Pix2Text::load(&dir, self.manager.clone())?)))
     }
 
     fn recognize_text(

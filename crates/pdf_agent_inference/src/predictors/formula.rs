@@ -13,12 +13,22 @@ const VOCAB: usize = 1200;
 const EOS: i64 = 2;
 
 pub(super) struct Pix2Text {
+    ink_dir: Option<std::path::PathBuf>,
+    ink: Option<super::handwriting::Handwriting>,
+    unload_text: bool,
+    text: super::RecognitionPredictor,
+    detector: Option<Session>,
+    dir: std::path::PathBuf,
+    printed: Option<Result<Printed>>,
+}
+
+struct Printed {
     encoder: Session,
     decoder: Session,
     tokens: Vec<Vec<u8>>,
 }
 
-fn inference(e: impl std::fmt::Display) -> Error {
+pub(super) fn inference(e: impl std::fmt::Display) -> Error {
     Error::Inference(format!("Pix2Text-MFR: {e}"))
 }
 
@@ -60,7 +70,37 @@ fn vocabulary(path: &Path) -> Result<Vec<Vec<u8>>> {
 }
 
 impl Pix2Text {
-    pub(super) fn load(dir: &Path) -> Result<Self> {
+    pub(super) fn load(dir: &Path, manager: std::sync::Arc<crate::ModelManager>) -> Result<Self> {
+        Ok(Self {
+            ink_dir: std::env::var_os("PDF_AGENT_HANDWRITING_DIR")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from),
+            ink: None,
+            unload_text: manager.config().lazy_unload_ocr,
+            text: super::RecognitionPredictor::with_manager(manager),
+            detector: if dir.join("mfd.onnx").is_file() {
+                create_session_with_opt(&dir.join("mfd.onnx"), true)
+                    .map_err(|e| eprintln!("Formula detection unavailable: {e}"))
+                    .ok()
+            } else {
+                None
+            },
+            dir: dir.to_owned(),
+            printed: None,
+        })
+    }
+}
+
+impl Drop for Pix2Text {
+    fn drop(&mut self) {
+        if self.unload_text {
+            self.text.release_session();
+        }
+    }
+}
+
+impl Printed {
+    fn load(dir: &Path) -> Result<Self> {
         Ok(Self {
             tokens: vocabulary(&dir.join("tokenizer.json"))?,
             encoder: create_session_with_opt(&dir.join("encoder_model.onnx"), true)
@@ -71,14 +111,103 @@ impl Pix2Text {
     }
 }
 
+// Stretch faint strokes using robust black/white points. Blurred edges
+// need sharpening only on low contrast crops; leave clean scans unchanged.
+fn enhance(rgb: &mut image::RgbImage) {
+    let mut histogram = [0usize; 256];
+    for p in rgb.pixels() {
+        histogram[p[1] as usize] += 1;
+    }
+    let count = rgb.as_raw().len() / 3;
+    let percentile = |target| {
+        let mut n = 0;
+        histogram
+            .iter()
+            .position(|c| {
+                n += c;
+                n > target
+            })
+            .unwrap_or(255) as i32
+    };
+    let low = percentile(count / 200);
+    let high = percentile(count * 9 / 10);
+    let range = high - low;
+    if !(20..175).contains(&range) || high < 140 {
+        return;
+    }
+    for value in rgb.as_mut() {
+        *value = ((i32::from(*value) - low) * 255 / range).clamp(0, 255) as u8;
+    }
+    *rgb = image::imageops::unsharpen(rgb, 2., 4);
+}
+
 impl FormulaRecognizer for Pix2Text {
+    fn detect(
+        &mut self,
+        image: &PageImage,
+        width: f64,
+        height: f64,
+    ) -> Result<Vec<pdf_agent_core::providers::traits::FormulaRegion>> {
+        match &mut self.detector {
+            Some(detector) => super::formula_detection::detect(detector, image, width, height),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn read_fragment(&self, image: &PageImage) -> Option<String> {
+        let rgb = decode_page_image(&image.bytes, image.width, image.height).ok()?;
+        let bounds = pdf_agent_core::schema::bbox::BBox::new(
+            0.,
+            0.,
+            image.width as f64,
+            image.height as f64,
+        );
+        let rec = self.text.recognize_rgb_crop(&rgb, &bounds);
+        (rec.confidence >= 0.65 && !rec.text.trim().is_empty()).then_some(rec.text)
+    }
+
     fn recognize(
         &mut self,
         image: &PageImage,
         cancel: &CancelToken,
     ) -> Result<Option<(String, f32)>> {
-        let rgb = decode_page_image(&image.bytes, image.width, image.height).map_err(inference)?;
-        let scaled = resize(&rgb, SIDE as u32, SIDE as u32, FilterType::CatmullRom);
+        let mut rgb =
+            decode_page_image(&image.bytes, image.width, image.height).map_err(inference)?;
+        enhance(&mut rgb);
+        if let Some(dir) = self.ink_dir.take() {
+            self.ink = super::handwriting::Handwriting::load(&dir)
+                .map_err(|e| eprintln!("Handwriting model unavailable: {e}"))
+                .ok();
+        }
+        if let Some(model) = &mut self.ink {
+            match model.recognize(&rgb, cancel) {
+                Ok(Some((s, score))) if score >= 0.80 && valid_latex(&s) => {
+                    return Ok(Some((s, score)))
+                }
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(err) => {
+                    eprintln!("Handwriting inference unavailable: {err}");
+                    self.ink = None;
+                }
+                _ => {}
+            }
+        }
+        // A scan without formulas only needs detection. Handwriting sessions
+        // need the printed decoder only if a prediction requires fallback.
+        match self.printed.get_or_insert_with(|| Printed::load(&self.dir)) {
+            Ok(model) => model.recognize(&rgb, cancel),
+            Err(e) => Err(inference(e)),
+        }
+    }
+}
+
+impl Printed {
+    fn recognize(
+        &mut self,
+        rgb: &image::RgbImage,
+        cancel: &CancelToken,
+    ) -> Result<Option<(String, f32)>> {
+        let scaled = resize(rgb, SIDE as u32, SIDE as u32, FilterType::CatmullRom);
         let pixels = ndarray::Array4::from_shape_fn((1, 3, SIDE, SIDE), |(_, channel, y, x)| {
             scaled.get_pixel(x as u32, y as u32)[channel] as f32 / 127.5 - 1.0
         });
@@ -120,7 +249,7 @@ impl FormulaRecognizer for Pix2Text {
             if id as i64 == EOS {
                 let score = (-loss / step as f32).exp();
                 let text = String::from_utf8(bytes).map_err(inference)?;
-                let latex = normalize(&text);
+                let latex = normalize(text.trim().strip_prefix("\\protect ").unwrap_or(&text));
                 return Ok((score >= 0.85 && valid_latex(&latex)).then_some((latex, score)));
             }
             if id == 1 && step == 1 {
@@ -243,6 +372,19 @@ fn valid_latex(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stretch_faint_strokes_without_altering_clean_scans() {
+        let mut faint = image::RgbImage::from_fn(64, 64, |x, _| {
+            image::Rgb([if x < 12 { 171 } else { 242 }; 3])
+        });
+        enhance(&mut faint);
+        assert_eq!(faint[(4, 10)][0], 0);
+        assert_eq!(faint[(54, 10)][0], 255);
+        let clean = faint.clone();
+        enhance(&mut faint);
+        assert_eq!(faint, clean);
+    }
 
     #[test]
     fn math_spacing_keeps_command_boundaries() {

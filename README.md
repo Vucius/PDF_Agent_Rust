@@ -40,7 +40,7 @@ GitHub Actions continuously validates and packages **macOS (`arm64`)** and **Win
   - `PDF_Agent_Rust-<version>-windows-x64.zip` (`pdf_agent_app.exe` + `pdf_agent_cli.exe` + `pdfium.dll`)
   - `SHA256SUMS.txt` (published automatically to GitHub Releases on `v*` tags)
 
-After unzipping a release package, open **Settings → Download / Verify OCR + Math Models** to fetch and SHA-256 verify the base and formula assets (~143 MB) automatically (set `HF_ENDPOINT` if using a mirror).
+After unzipping a release package, open **Settings → Download / Verify OCR + Math Models** to fetch and SHA-256 verify the base and formula assets (~188 MB) automatically (set `HF_ENDPOINT` if using a mirror).
 
 ## Prerequisites (Building from Source)
 
@@ -49,7 +49,7 @@ After unzipping a release package, open **Settings → Download / Verify OCR + M
   - macOS: `~/Library/Application Support/pdf-agent-rust/lib/libpdfium.dylib`
   - Windows: `%LOCALAPPDATA%\pdf-agent-rust\lib\pdfium.dll`
   - Linux: `~/.local/share/pdf-agent-rust/lib/libpdfium.so`
-- **ONNX Models** (~25 MB base, Apache 2.0, plus ~118 MB for math, MIT) — either download via the in-app Settings button or follow [models/README.md](models/README.md) for exact paths and SHA-256 checksums.
+- **ONNX Models** (~25 MB base, ~118 MB for math recognition and ~45 MB for detection) — either download via the in-app Settings button or follow [models/README.md](models/README.md) for exact paths and SHA-256 checksums.
 
 ## Quick Start
 
@@ -59,7 +59,7 @@ Double-click `Start-PDF-Agent.cmd` in this checkout. This is a source launcher
 and requires the Rust MSVC toolchain, Visual C++ build tools, PowerShell, tar.exe
 and network access for the first build. It runs an incremental locked debug build,
 checks a pinned PDFium archive and DLL, and downloads four base assets and
-three Pix2Text-MFR files into `.pdf-agent-runtime/` with SHA-256 verification.
+four Pix2Text files into `.pdf-agent-runtime/` with SHA-256 verification.
 Startup opens the three base ONNX sessions in sequence and checks the dictionary.
 The formula encoder and decoder load only on demand during conversion.
 Verified downloads are reused. No permanent environment variables are set.
@@ -82,7 +82,7 @@ Smoke opens an iced window, renders the first page of the scanned fixture,
 runs the normal conversion job, checks the recognized title and, when installed, the math model's fraction in Markdown and
 closes. It skips saved settings, keyring access and history writes. Test also
 runs the workspace tests with mandatory PDFium. The optional paper directory
-adds nine CLI export checks plus three image-only fallback checks using Python 3.9+ and a fresh target subdirectory.
+adds twelve CLI export checks plus three image-only fallback checks using Python 3.9+ and a fresh target subdirectory.
 
 ### Equation recovery
 
@@ -92,25 +92,30 @@ Rows with a clear continuation or paired fraction definitions can be reconstruct
 as LaTeX `aligned` blocks. Ambiguous arrangements retain the original lines
 and a review marker. Check the source before relying on inferred symbols.
 
-For image-only scans with detected display equations, the default local workflow
-runs [Pix2Text-MFR](https://huggingface.co/breezedeus/pix2text-mfr) on each formula
-crop. A successful transcription produces editable display math with a review
-marker, a link to the formula crop and a link to the original page. Keep the
-assets directory next to the Markdown file. JSON retains the general OCR spans
-on the source image. OCR-derived expressions always need review. High token
-confidence can still hide a sign error or a digit mistaken for a letter.
+For raster-only scans, [Pix2Text-MFD](https://huggingface.co/breezedeus/pix2text-mfd)
+checks the page for inline and display expressions missed by general layout.
+The converter keeps larger aligned derivations together. It enhances faint
+crops, checks short suspicious OCR fragments and sends candidate regions to
+[Pix2Text-MFR](https://huggingface.co/breezedeus/pix2text-mfr). For inline math
+it re-reads the surrounding text and inserts `$...$` only when both boundaries
+agree with the original line. Ambiguous lines can retain flattened text.
 
-If the model is missing, decoding fails, the 256-token budget runs out, or the
-prediction fails confidence or structural checks, the crop stays visible inline.
-Set `PDF_AGENT_FORMULA_OCR=off` before startup to skip formula downloads and
-inference. The CLI reads the same cache and never downloads models itself.
-Inline math, handwritten notes and regions missed by layout detection can still
-require manual recovery from the page scan.
+Successful predictions have review flags and source links. Keep the assets
+folder with the Markdown. If recognition fails, the display crop remains
+visible. Set `PDF_AGENT_FORMULA_OCR=off` to skip formula downloads and inference.
+The CLI uses local assets and does not download models.
 
-The offline suite requires the math model. It checks eleven formula blocks
-against reference LaTeX on three raster-only PDFs, including a three-row
-derivation and four expressions compressed at 100 DPI, then disables math OCR and checks source images and labels.
-It also checks the order of selected native IR3 derivations.
+For **non-commercial handwriting recognition**, run
+`.\scripts\start-windows.ps1 -Handwriting`. This opt-in mode downloads
+~170 MB of additional weights on first use. See [model licenses, setup and the
+handwriting comparison](models/README.md#optional-handwriting-mode). Review
+signs, scripts and similar letters against the original scan.
+
+The default regression checks 18 display and 4 inline expressions across six
+raster-only math fixtures. Cases include a three-row derivation, 100 DPI
+compression, faint Gaussian-blurred formulas, pen strokes, two formulas on one
+line and adjacent ordinary text. Three fallback runs check source preservation.
+The suite also checks the order of selected native IR3 derivations.
 
 ### Build & Test
 
